@@ -64,5 +64,6 @@ laya/
   serve.py                  serve checkpoints by name over /v1/systemone
 library/                    the built-in games (dino — with its research history —, flappy-bird (floppybird), pacman-ghosts, doodle-jump, pop-the-lock, super-coin-box, tetris, snake, racer, mario, breakout — added through the UI's wizard)
 research/                   the research prototype and KNOW-HOW.md, kept as they were
+skills/ironbee-gamer/       the agent skill ("test my game at … using ironbee gamer"): SKILL.md (probe → game.json → a first profile → play → check → report), references/ (the fields and what goes wrong, a worked example), scripts/write-game.mjs (one module → game.json + profiles/v1.json)
 tests/                      unit/<area>, integration/ (live daemon, IBGAMER_E2E=1), helpers/, fixtures/runner.html
 ```
