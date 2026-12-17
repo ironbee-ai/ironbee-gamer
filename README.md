@@ -80,6 +80,34 @@ ibgamer play pop-the-lock --lag 45   # real time simulated on the paused clock: 
 ibgamer play dino --tick 48          # tried with 48 ms of game time between two decisions instead of the version's tick
 ```
 
+## Testing a game from a coding agent
+
+The repository ships an agent skill, [`skills/ironbee-gamer`](skills/ironbee-gamer/SKILL.md). With it a coding
+agent (Claude Code, Codex, or any agent that reads skills) takes a game's address, looks at the page, writes the
+game's definition and a first profile, plays it on seeded games and reports what happened: whether it started, how
+each game ended, the score, a video, and whether a seed replays the same.
+
+Install it once:
+
+```bash
+npx skills add ironbee-ai/ironbee-gamer        # the skills CLI: installs it for the agents it finds
+cp -r skills/ironbee-gamer ~/.claude/skills/   # or by hand from a clone, here for Claude Code
+```
+
+Then ask in your own words:
+
+- "Test my game at https://example.com using ironbee gamer."
+- "Play my game at http://localhost:5173 with ironbee gamer and tell me what breaks."
+- "Use ironbee gamer to check that my game still plays the same after this change."
+- "Add https://example.com/game to ironbee gamer and record a run of it."
+
+The agent builds `ibgamer` from this repository when it is not installed, and plays with the rules as code
+(`--engine rules`): no key, no model, nothing but the browser. What it writes is a game directory like the
+library's own — keep it beside your game and the same test runs again with
+`ibgamer library import <dir> --replace && ibgamer play <id> --engine rules`.
+[`references/example-word-puzzle.mjs`](skills/ironbee-gamer/references/example-word-puzzle.mjs) is one such test,
+written this way for a word puzzle that is HTML over a three.js scene.
+
 ## The library
 
 The library lists every game the app knows how to reach, start and measure, together with the
