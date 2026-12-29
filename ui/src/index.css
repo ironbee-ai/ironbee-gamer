@@ -105,7 +105,7 @@
     }
 }
 
-/* The room behind the panels: the forest road of Low Sun, blurred into light and dark. */
+/* The room behind the panels: a forest road, blurred into light and dark. */
 @utility backdrop {
     background: linear-gradient(to bottom, rgb(5 12 17 / 0.14) 35%, rgb(5 12 17 / 0.72) 100%), linear-gradient(to right, rgb(5 12 17 / 0.45), transparent 45%);
 }

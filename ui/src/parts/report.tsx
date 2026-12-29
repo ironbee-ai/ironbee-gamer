@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckIcon, CircleHelpIcon, MinusIcon, PlayIcon, XIcon } from "lucide-react";
+import { CheckIcon, CircleHelpIcon, CrosshairIcon, MinusIcon, PlayIcon, XIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -7,6 +7,7 @@ import { fileOf, type Case, type Clip, type Finding, type Run, type Shot, type V
 import { faults, SEVERITY, shotOf, sorted, VERDICT, weight, worst } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { Severity } from "@/parts/severity";
+import { SpotMark, SpotPicture } from "@/parts/spot";
 
 const FACES: Record<Verdict, { icon: typeof XIcon; tone: string }> = {
     bug: { icon: XIcon, tone: "bg-destructive/15 text-destructive" }, ok: { icon: CheckIcon, tone: "bg-muted text-foreground" }, unclear: { icon: CircleHelpIcon, tone: "bg-muted text-muted-foreground" },
@@ -14,23 +15,46 @@ const FACES: Record<Verdict, { icon: typeof XIcon; tone: string }> = {
 };
 const Mark = ({ v }: { v: Verdict }) => { const { icon: Icon, tone } = FACES[v]; return <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm", tone)}><Icon className="size-3.5" strokeWidth={2.5} aria-hidden="true" /></span>; };
 
+/** Around the moment it shows, a fault's video runs slowly, and all but stands on its frame, the place marked. In the game's seconds from the moment. */
+const SLOW_FROM = -0.8, HOLD_FROM = -0.01, HOLD_TO = 0.08, SLOW_TO = 0.5;
+const speedAt = (from: number): number => (from < SLOW_FROM || from > SLOW_TO ? 1 : from >= HOLD_FROM && from <= HOLD_TO ? 0.0625 : 0.3);
+
 /** The seconds of a fault. A recording kept whole (no ffmpeg) shows only its part, at the game's own speed. */
 function FaultVideo({ run, clip, poster, title }: { run: string; clip: Clip; poster?: string; title: string }) {
     const ref = useRef<HTMLVideoElement>(null);
     const [slow, setSlow] = useState(false);
+    const [ratio, setRatio] = useState(0);
+    const [held, setHeld] = useState(false);
     const part = clip.part;
-    const speed: number = (part ? (part.to - part.from) / clip.seconds : 1) * (slow ? 0.4 : 1);
-    const at = (second: number): number => (part ? part.from + (second / clip.seconds) * (part.to - part.from) : second);
-    useEffect(() => { if (ref.current) { ref.current.playbackRate = speed; } }, [speed]);
+    const base: number = part ? (part.to - part.from) / clip.seconds : 1;
+    const at = (second: number): number => (part ? part.from + second * base : second);
+    useEffect(() => {
+        let next = 0;
+        const look = (): void => {
+            const v = ref.current;
+            if (v) {
+                const from: number = (v.currentTime - (part?.from ?? 0)) / base - clip.momentAt;
+                const speed: number = Math.min(speedAt(from), slow ? 0.4 : 1) * base;
+                if (v.playbackRate !== Math.max(0.0625, speed)) { v.playbackRate = Math.max(0.0625, speed); }
+                setHeld(from >= HOLD_FROM && from <= HOLD_TO);
+                if (part && v.currentTime >= part.to) { v.currentTime = part.from; }
+            }
+            next = requestAnimationFrame(look);
+        };
+        next = requestAnimationFrame(look);
+        return () => cancelAnimationFrame(next);
+    }, [base, clip.momentAt, part, slow]);
     return (
         <figure className="flex flex-col">
-            <video ref={ref} src={fileOf(run, clip.file)} poster={poster} autoPlay muted playsInline loop={!part} controls={!part} aria-label={`How it happens: ${title}`} className="aspect-video w-full bg-black object-contain"
-                onLoadedMetadata={(e) => { e.currentTarget.currentTime = at(0); e.currentTarget.playbackRate = speed; }}
-                onTimeUpdate={(e) => { if (part && e.currentTarget.currentTime >= part.to) { e.currentTarget.currentTime = part.from; } }} />
+            <div className="relative">
+                <video ref={ref} src={fileOf(run, clip.file)} poster={poster} autoPlay muted playsInline loop={!part} controls={!part} aria-label={`How it happens: ${title}`} className="aspect-video w-full bg-black object-contain"
+                    onLoadedMetadata={(e) => { e.currentTarget.currentTime = at(0); setRatio(e.currentTarget.videoWidth / e.currentTarget.videoHeight); }} />
+                {clip.spot && <SpotMark spot={clip.spot} ratio={ratio} shown={held} />}
+            </div>
             <figcaption className="flex flex-wrap items-center justify-between gap-3 px-5 pt-4 text-[0.8rem] text-muted-foreground">
-                <span>{clip.seconds.toFixed(0)} seconds, it happens at second {clip.momentAt.toFixed(0)}{clip.later ? ". Filmed on a new try of the same case" : ""}</span>
+                <span>{clip.seconds.toFixed(0)} seconds, slows down where it happens{clip.later ? ". Filmed on a new try of the same case" : ""}</span>
                 <span className="flex gap-2">
-                    <Button size="sm" variant="secondary" onClick={() => { const v = ref.current; if (v) { v.currentTime = at(Math.max(0, clip.momentAt - 1)); void v.play(); } }}><PlayIcon data-icon="inline-start" className="fill-current" />Show the moment</Button>
+                    <Button size="sm" variant="secondary" onClick={() => { const v = ref.current; if (v) { v.currentTime = at(Math.max(0, clip.momentAt - 0.6)); void v.play(); } }}><PlayIcon data-icon="inline-start" className="fill-current" />Show the moment</Button>
                     <Button size="sm" variant={slow ? "default" : "secondary"} aria-pressed={slow} onClick={() => setSlow(!slow)}>Slow</Button>
                 </span>
             </figcaption>
@@ -46,11 +70,12 @@ function CaseView({ run, c }: { run: Run; c: Case }) {
     const named: Shot | undefined = c.shots.find((s) => s.file === shot);
     return (
         <Card className="gap-0 self-start py-0 lg:sticky lg:top-0">
-            {f?.clip && !picked ? <FaultVideo key={f.clip.file} run={run.id} clip={f.clip} poster={shot && fileOf(run.id, shot)} title={f.what} /> : shot && <img src={fileOf(run.id, shot)} alt={named?.label ?? c.title} className="aspect-video w-full bg-black object-contain" />}
+            {f?.clip && !picked ? <FaultVideo key={f.clip.file} run={run.id} clip={f.clip} poster={shot && fileOf(run.id, shot)} title={f.what} /> : shot && <SpotPicture key={shot} src={fileOf(run.id, shot)} alt={named?.label ?? c.title} spot={shot === f?.shot ? f?.spot : undefined} />}
             <CardContent className="flex flex-col gap-5 py-5">
                 {(c.shots.length > 1 || f?.clip) && (
                     <div className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:thin]" role="group" aria-label="Video and pictures">
                         {f?.clip && <button type="button" aria-pressed={!picked} onClick={() => setPicked(null)} className="flex h-11 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[0.8rem] font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary"><PlayIcon className="size-3.5 fill-current" />Video</button>}
+                        {f?.shot && f.spot?.box && <button type="button" aria-pressed={shot === f.shot && (!!picked || !f.clip)} onClick={() => setPicked(f.shot ?? null)} className="flex h-11 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[0.8rem] font-medium outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary"><CrosshairIcon className="size-3.5" />Where it is</button>}
                         {c.shots.map((s) => <button key={s.file} type="button" title={s.label} aria-label={`Picture: ${s.label}`} aria-pressed={s.file === (f?.clip ? picked : shot)} onClick={() => setPicked(s.file)} className="h-11 w-[4.75rem] shrink-0 overflow-hidden rounded-md border outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary"><img src={fileOf(run.id, s.file)} alt="" loading="lazy" className="size-full object-cover" /></button>)}
                     </div>
                 )}

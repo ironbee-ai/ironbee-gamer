@@ -1,12 +1,13 @@
 /**
  * What the trainer is asked as the game's tester: the edge cases of a game and how each is tried, the scripts that
- * missed written again, what a try's pictures and readings show, and whether a finding shows a second time.
+ * missed written again, what a try's pictures and readings show, whether a finding shows a second time, and where in
+ * its picture and its video it is.
  */
 
 import { rawFormat } from "../game/open";
 import { GameAction, GameDefinition, Profile } from "../game/types";
 import { parseJsonObject, TrainerError } from "../train/claude";
-import { EdgeArea, EdgeCase, EdgeFinding, EdgeResult, EdgeShot, EdgeTick, EdgeTry, EdgeVerdict, FindingKind, Severity } from "./types";
+import { EdgeArea, EdgeCase, EdgeFinding, EdgeResult, EdgeShot, EdgeSpot, EdgeTick, EdgeTry, EdgeVerdict, FindingKind, Severity } from "./types";
 
 export const MAX_CASES: number = 40;
 export const MAX_CASE_SECONDS: number = 180;
@@ -340,6 +341,66 @@ export function judgementOf(reply: string, shots: EdgeShot[]): Judgement {
     const said: EdgeVerdict = oneOf([EdgeVerdict.OK, EdgeVerdict.BUG, EdgeVerdict.IMPOSSIBLE, EdgeVerdict.MISSED, EdgeVerdict.UNCLEAR], raw.verdict) ?? EdgeVerdict.UNCLEAR;
     const verdict: EdgeVerdict = findings.length ? EdgeVerdict.BUG : said === EdgeVerdict.BUG ? EdgeVerdict.UNCLEAR : said;
     return { verdict, seen: text(raw.seen, 1_000), findings };
+}
+
+/** A picture as handed to the trainer to find a fault in: its path in the run's folder, its size in pixels. */
+export interface LookedAt {
+    file: string;
+    width: number;
+    height: number;
+    /** What it is: its label, the second of the video. */
+    says: string;
+}
+
+/** Where a fault is: in the picture that shows it best, and in the frame of its video. */
+export function spotPrompt(game: GameDefinition, title: string, finding: EdgeFinding, pictures: LookedAt[], frames: LookedAt[]): string {
+    const list: (of: LookedAt[]) => string = (of: LookedAt[]): string => of.map((p: LookedAt): string => `  ./${p.file} (${p.width} x ${p.height} pixels): ${p.says}`).join("\n");
+    return `You are an expert game tester. In the game "${game.name}" you tried "${title}" and found a fault. Someone who has not read a word about it will look at one picture${frames.length ? " and a video" : ""} of it: show them where to look.
+
+THE FAULT: ${finding.what}
+What should be there: ${finding.expected}
+
+Pictures of the try${finding.shot ? ", the first the one named for it" : ""} — Read each one:
+${list(pictures)}
+${frames.length ? `\nFrames of the video, filmed on ${finding.clip?.later ? "a later try of the same case (things may stand elsewhere)" : "the same try"} — Read each one:\n${list(frames)}\n` : ""}
+1. The picture in which the fault is plainest to the eye.
+2. The place of the fault in it, as [left, top, right, bottom] in that picture's own pixels: tight around what is wrong and no more. An arm inside a car: the arm where it goes in, not the whole car. Something missing or cut off: the empty place where it should be. Text over text: both where they meet. A whole window laid out wrong: the part that shows it best. null only when nothing in the picture shows it (a key that does nothing).
+${frames.length ? "3. The frame in which the fault is plainest (for one that is a moment, the frame it happens in), and its place in that frame the same way. null for both when no frame shows it.\n" : ""}Look at the edges of what you name once more before you answer: each side of the place is drawn on the picture as a line.
+
+Reply with ONLY a JSON object, no prose:
+{"label": "<what to see there, two to six plain words with no full stop, such as: Arm goes into the car>", "picture": "<its path above>", "inPicture": [left, top, right, bottom] | null${frames.length ? ', "frame": "<its path above>" | null, "inFrame": [left, top, right, bottom] | null' : ""}}`;
+}
+
+/** A place as answered, in parts of the picture; nothing for one that is no place in it. */
+function boxOf(value: unknown, size: LookedAt): EdgeSpot["box"] {
+    if (!Array.isArray(value) || value.length !== 4 || !value.every((n: unknown): boolean => typeof n === "number" && Number.isFinite(n))) {
+        return undefined;
+    }
+    const [left, top, right, bottom] = value as number[];
+    const part: (n: number, of: number) => number = (n: number, of: number): number => Math.round(Math.min(1, Math.max(0, n / of)) * 10_000) / 10_000;
+    const x: number = part(Math.min(left, right), size.width);
+    const y: number = part(Math.min(top, bottom), size.height);
+    const width: number = Math.round((part(Math.max(left, right), size.width) - x) * 10_000) / 10_000;
+    const height: number = Math.round((part(Math.max(top, bottom), size.height) - y) * 10_000) / 10_000;
+    return width > 0 && height > 0 ? { x, y, width, height } : undefined;
+}
+
+/** What the trainer answered: which of the pictures and frames, by their place in the lists, and the fault's in each. */
+export function spotOf(reply: string, pictures: LookedAt[], frames: LookedAt[]): { picture?: { index: number; spot: EdgeSpot }; frame?: { index: number; spot: EdgeSpot } } {
+    const raw: Record<string, unknown> = parseJsonObject(reply);
+    const label: string = text(raw.label, 60).replace(/[.\s]+$/, "");
+    const named: (value: unknown, of: LookedAt[], box: unknown) => { index: number; spot: EdgeSpot } | undefined = (value: unknown, of: LookedAt[], box: unknown): { index: number; spot: EdgeSpot } | undefined => {
+        const file: string = text(value, 300).replace(/^\.\//, "");
+        const index: number = file ? of.findIndex((p: LookedAt): boolean => p.file === file || p.file.endsWith(`/${file}`)) : -1;
+        if (index === -1 || !label) {
+            return undefined;
+        }
+        const place: EdgeSpot["box"] = boxOf(box, of[index]);
+        return { index, spot: { label, ...(place ? { box: place } : {}) } };
+    };
+    const picture: { index: number; spot: EdgeSpot } | undefined = named(raw.picture, pictures, raw.inPicture);
+    const frame: { index: number; spot: EdgeSpot } | undefined = named(raw.frame, frames, raw.inFrame);
+    return { ...(picture ? { picture } : {}), ...(frame ? { frame } : {}) };
 }
 
 export function againPrompt(game: GameDefinition, title: string, findings: EdgeFinding[], first: EdgeShot[], tried: EdgeTry): string {

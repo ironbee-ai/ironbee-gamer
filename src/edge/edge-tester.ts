@@ -2,7 +2,8 @@
  * The game's tester: the trainer works out a game's edge cases — from how it is played, its code and its pictures —
  * and writes a script for each; every case is tried in the real game, from a fresh load, the game's own rules playing
  * up to where the case begins; then the trainer judges each try from its pictures and its readings, what is drawn as
- * much as what happened. A script that missed is written again once, and a fault found is looked for a second time.
+ * much as what happened. A script that missed is written again once, and a fault found is looked for a second time, its
+ * moment played slowly for the film; last, the trainer says where in the picture and in the film each one is.
  *
  * The plan is worked out after the game was seen played normally: those pictures are what the others are compared with,
  * and are judged themselves. The tries run one after the other (a page drawn with the GPU shares it badly); the
@@ -22,13 +23,14 @@ import { guardState } from "../play/guard";
 import { collectPageCode, PROBE_BOOT_MS } from "../reader/page-reader";
 import { ProgressStage, RunProgress, StageState } from "../run/progress";
 import { TrainerError } from "../train/claude";
-import { cutClip, clipWindow, isChoppy, Mark, TryVideo } from "./clip";
+import { sleep } from "../util/time";
+import { cutClip, clipWindow, isChoppy, Mark, stillOf, TryVideo } from "./clip";
 import { actionInput, Drive, DriveInput, DriveScript, otherInput } from "./drive";
-import { againOf, againPrompt, EdgePlan, Judgement, judgementOf, judgePrompt, MAX_CASES, planOf, planPrompt, Repair, repairOf, repairPrompt } from "./prompts";
+import { againOf, againPrompt, EdgePlan, Judgement, judgementOf, judgePrompt, LookedAt, MAX_CASES, planOf, planPrompt, Repair, repairOf, repairPrompt, spotOf, spotPrompt } from "./prompts";
 import { withoutLow, writeReport } from "./report";
 import { EdgeArea, EdgeCase, EdgeClip, EdgeFinding, EdgeReport, EdgeResult, EdgeShot, EdgeTick, EdgeTry, EdgeVerdict, FindingKind, Severity } from "./types";
 
-import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import path from "path";
 
 /** Cases worked out in one round: more scripts than this in one reply risk its being cut off. */
@@ -53,12 +55,22 @@ const MAX_PAGE_ERRORS: number = 5;
 /** What the page tool says when the clock itself fell short: this app's measure, not an error of the game's. */
 const CLOCK_SHORT: string = "game time ran short";
 const NORMAL_ID: string = "normal-play";
+/** A fault's moment is played at this part of the clock's speed for its film, from this long before it to this long after. */
+const SLOW_PACE: number = 0.3;
+const SLOW_BEFORE_MS: number = 1_600;
+const SLOW_AFTER_MS: number = 1_400;
+/** The frames of a video looked at to find the fault's own, in seconds from its moment: close together where a car goes by in a blink. */
+const LOOK_AT_S: number[] = [-1.4, -1, -0.7, -0.5, -0.4, -0.3, -0.2, -0.1, 0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1, 1.4];
+/** Pictures of the try looked at beside the one named for a fault. */
+const LOOK_SHOTS: number = 3;
 
 export interface EdgeTesterDeps {
     openBrowser(): GameBrowser;
     ask(prompt: string, workDir: string, signal?: AbortSignal): Promise<string>;
     /** Downloads a page's script (default: fetch); tests replace it. */
     fetchText?(url: string): Promise<string>;
+    /** Waits for the clock while a moment is filmed (default: a timer); tests replace it. */
+    sleep?(ms: number): Promise<void>;
 }
 
 export interface EdgeTestOptions {
@@ -120,6 +132,8 @@ interface TryOptions {
     onInput?(input: DriveInput, watchError: string | undefined): void;
     /** No faster than the clock: its recording has every moment. */
     realTime?: boolean;
+    /** The game times to be watched slowly, played below the clock's speed: the recording has more of them. */
+    slowAt?(happenedAtMs: number | undefined): number[];
 }
 
 /** A case that did not happen on its first try, and why, for its script to be written again. */
@@ -169,6 +183,7 @@ export class EdgeTester {
         { label: "Tries each in the game", state: StageState.TODO },
         { label: "Tries again those that missed", state: StageState.TODO },
         { label: "Looks for each fault a second time", state: StageState.TODO },
+        { label: "Marks where each fault is", state: StageState.TODO },
     ];
     private stage: number = 0;
     private fraction: number | undefined;
@@ -262,7 +277,9 @@ export class EdgeTester {
 
             this.enter(options, report, 4);
             await this.confirm(options, [normal, ...all.cases], report, publish, log);
-            this.stages[4].state = StageState.DONE;
+            this.enter(options, report, 5);
+            await this.spotAll(options, report, publish);
+            this.stages[5].state = StageState.DONE;
         } catch (err: unknown) {
             if (!options.signal?.aborted) {
                 throw err;
@@ -613,6 +630,7 @@ export class EdgeTester {
             const every: number = Math.max(4_000, (edge.seconds * 1_000) / 5);
             const due: Array<{ ms: number; label: string }> = [];
             const startedAt: number = Date.now();
+            let paced: { wallMs: number; gameMs: number } = { wallMs: startedAt, gameMs: 0 };
             let nextShot: number = every;
             let endMs: number = edge.seconds * 1_000;
             let last: string | undefined;
@@ -621,11 +639,12 @@ export class EdgeTester {
             let sampled: number = 0;
             while (out.gameMs < endMs) {
                 this.stopped(options.signal);
-                if (how.realTime) {
-                    await new Promise<void>((resolve: () => void): void => {
-                        setTimeout(resolve, Math.max(0, startedAt + out.gameMs - Date.now()));
-                    });
+                const slow: boolean = recording && how.slowAt?.(out.happenedAtMs).some((at: number): boolean => out.gameMs >= at - SLOW_BEFORE_MS && out.gameMs <= at + SLOW_AFTER_MS) === true;
+                if (slow || how.realTime) {
+                    const dueAt: number = paced.wallMs + (out.gameMs - paced.gameMs) / (slow ? SLOW_PACE : 1);
+                    await (this.deps.sleep ?? sleep)(Math.max(0, dueAt - Date.now()));
                 }
+                paced = { wallMs: Date.now(), gameMs: out.gameMs };
                 const got: StepResult = await browser.step({});
                 marks.push({ wallMs: Date.now(), gameMs: out.gameMs });
                 noteError(got.pageError);
@@ -786,6 +805,15 @@ export class EdgeTester {
         return shots.find((s: EdgeShot): boolean => s.file === f.shot)?.gameMs ?? happenedAtMs ?? 0;
     }
 
+    /** When the findings show on another try of the case: as long after it happened as on the one they were found on. */
+    private momentsOn(result: EdgeResult, findings: EdgeFinding[]): (happenedAtMs: number | undefined) => number[] {
+        const at: number[] = findings.map((f: EdgeFinding): number => this.momentOf(f, result.shots, result.happenedAtMs));
+        return (happenedAtMs: number | undefined): number[] => {
+            const moved: number = happenedAtMs !== undefined && result.happenedAtMs !== undefined ? happenedAtMs - result.happenedAtMs : 0;
+            return at.map((ms: number): number => Math.max(0, ms + moved));
+        };
+    }
+
     /** Each finding's seconds, cut from the recording of the try it was found on. Never throws: a fault without a video is still one. */
     private async film(options: EdgeTestOptions, tried: EdgeTry, findings: EdgeFinding[]): Promise<void> {
         const video: TryVideo | undefined = this.videos.get(tried);
@@ -818,9 +846,8 @@ export class EdgeTester {
         const clips: EdgeClip[] = [];
         if (video) {
             for (const f of wanted) {
-                const at: number = this.momentOf(f, result.shots, result.happenedAtMs);
-                const moved: number = tried.happenedAtMs !== undefined && result.happenedAtMs !== undefined ? tried.happenedAtMs - result.happenedAtMs : 0;
-                const clip: EdgeClip | undefined = await cutClip(video, Math.max(0, at + moved), `fault-${result.findings.indexOf(f) + 1}`, options.workDir).catch((): undefined => undefined);
+                const [at]: number[] = this.momentsOn(result, [f])(tried.happenedAtMs);
+                const clip: EdgeClip | undefined = await cutClip(video, at, `fault-${result.findings.indexOf(f) + 1}`, options.workDir).catch((): undefined => undefined);
                 if (clip) {
                     f.clip = { ...clip, later: true };
                     clips.push(clip);
@@ -834,10 +861,10 @@ export class EdgeTester {
 
     /**
      * Videos for the faults of a report made before they were kept (or without them): each case with one is played again
-     * from what its folder kept, and filmed. No trainer is asked, and no verdict changes.
+     * from what its folder kept, and filmed. No trainer is asked, and no verdict changes. `again`: those filmed before too.
      */
-    async filmReport(options: EdgeTestOptions, report: EdgeReport, onFilmed?: (report: EdgeReport) => void): Promise<number> {
-        const worth: (f: EdgeFinding) => boolean = (f: EdgeFinding): boolean => !f.clip && (options.low === true || f.severity !== Severity.LOW);
+    async filmReport(options: EdgeTestOptions, report: EdgeReport, onFilmed?: (report: EdgeReport) => void, again: boolean = false): Promise<number> {
+        const worth: (f: EdgeFinding) => boolean = (f: EdgeFinding): boolean => (again || !f.clip) && (options.low === true || f.severity !== Severity.LOW);
         const due: EdgeResult[] = report.results.filter((r: EdgeResult): boolean => r.findings.some(worth));
         let filmed: number = 0;
         for (const [i, result] of due.entries()) {
@@ -852,7 +879,7 @@ export class EdgeTester {
                 options.onLog?.(`  ${result.title}: what was tried is not kept`);
                 continue;
             }
-            const tried: EdgeTry = await this.attempt(options, edge, `cases/${result.id}/film`, edge.watch ?? plannedWatch(options.workDir), { realTime: true });
+            const tried: EdgeTry = await this.attempt(options, edge, `cases/${result.id}/film`, edge.watch ?? plannedWatch(options.workDir), { realTime: true, slowAt: this.momentsOn(result, result.findings.filter(worth)) });
             if (result.happenedAtMs !== undefined && tried.happenedAtMs === undefined) {
                 options.onLog?.(`  ${result.title}: it did not happen this time${tried.error ? ` (${tried.error})` : ""}`);
                 this.dropVideo(tried);
@@ -998,7 +1025,7 @@ export class EdgeTester {
                 continue;
             }
             options.onPhase?.(`looking for a fault a second time, ${i + 1} of ${faulty.length}: ${result.title}`);
-            const second: EdgeTry = await this.attempt(options, edge, `cases/${edge.id}/second`, edge.watch, { realTime: result.findings.some((f: EdgeFinding): boolean => this.tooFast.has(f)) });
+            const second: EdgeTry = await this.attempt(options, edge, `cases/${edge.id}/second`, edge.watch, { realTime: result.findings.some((f: EdgeFinding): boolean => this.tooFast.has(f)), slowAt: this.momentsOn(result, result.findings) });
             const video: TryVideo | undefined = this.videos.get(second);
             result.tries++;
             try {
@@ -1011,8 +1038,8 @@ export class EdgeTester {
                         f.again = again[n];
                     }
                 });
-                // Seen again, and played at the game's own speed: a better one to watch where the first ran too fast.
-                const better: EdgeFinding[] = result.findings.filter((f: EdgeFinding, n: number): boolean => again[n] === true && (!f.clip || this.tooFast.has(f)));
+                // Seen again, and its moment played slowly: a better one to watch than the first.
+                const better: EdgeFinding[] = result.findings.filter((_: EdgeFinding, n: number): boolean => again[n] === true);
                 if (video && better.length > 0) {
                     await this.filmLater(options, result, second, better);
                 }
@@ -1027,12 +1054,104 @@ export class EdgeTester {
         }
     }
 
+    // ---------- where a fault is ----------
+
+    /** The place of every fault that has none yet, in its picture and in its video; how many were found. */
+    async spotAll(options: EdgeTestOptions, report: EdgeReport, onSpotted?: (report: EdgeReport) => void): Promise<number> {
+        const lanes: Lanes = new Lanes(JUDGES);
+        const due: Array<{ result: EdgeResult; f: EdgeFinding }> = report.results.flatMap((result: EdgeResult): Array<{ result: EdgeResult; f: EdgeFinding }> =>
+            result.findings.filter((f: EdgeFinding): boolean => (!f.spot || (f.clip !== undefined && !f.clip.part && !f.clip.spot)) && (options.low === true || f.severity !== Severity.LOW)).map((f: EdgeFinding): { result: EdgeResult; f: EdgeFinding } => ({ result, f }))
+        );
+        let done: number = 0;
+        let found: number = 0;
+        await Promise.all(
+            due.map((one: { result: EdgeResult; f: EdgeFinding }): Promise<void> =>
+                lanes.run(async (): Promise<void> => {
+                    if (options.signal?.aborted) {
+                        return;
+                    }
+                    options.onPhase?.(`marking where the faults are, ${done + 1} of ${due.length}: ${one.result.title}`);
+                    try {
+                        if (await this.spot(options, one.result, one.f)) {
+                            found++;
+                        }
+                    } catch (err: unknown) {
+                        // A fault without its place marked is still one.
+                        options.onLog?.(`  ${one.result.title}: where it is could not be told (${reason(err)})`);
+                    }
+                    done++;
+                    this.fraction = done / due.length;
+                    writeReport(options.workDir, report);
+                    onSpotted?.(report);
+                })
+            )
+        );
+        return found;
+    }
+
+    /** Where one fault is: the picture in which it is plainest, its place there, and its own frame of the video. */
+    private async spot(options: EdgeTestOptions, result: EdgeResult, f: EdgeFinding): Promise<boolean> {
+        const name: string = `spot-${result.id}-${result.findings.indexOf(f) + 1}`;
+        const folder: string = path.join(options.workDir, name);
+        mkdirSync(folder, { recursive: true });
+        try {
+            const at: number = this.momentOf(f, result.shots, result.happenedAtMs);
+            const shots: EdgeShot[] = [...result.shots].sort((a: EdgeShot, b: EdgeShot): number => (a.file === f.shot ? -1 : b.file === f.shot ? 1 : Math.abs(a.gameMs - at) - Math.abs(b.gameMs - at))).slice(0, LOOK_SHOTS + 1);
+            const pictures: LookedAt[] = [];
+            const shown: EdgeShot[] = [];
+            for (const [i, s] of shots.entries()) {
+                const copy: string = `picture-${i + 1}.png`;
+                const small: boolean = await stillOf(path.join(options.workDir, s.file), path.join(folder, copy));
+                const file: string = small ? `${name}/${copy}` : s.file;
+                const size: { width: number; height: number } | undefined = pngSize(path.join(options.workDir, file));
+                if (size) {
+                    pictures.push({ file, ...size, says: s.label });
+                    shown.push(s);
+                }
+            }
+            const clip: EdgeClip | undefined = f.clip?.part ? undefined : f.clip;
+            const frames: LookedAt[] = [];
+            const seconds: number[] = [];
+            for (const second of clip ? LOOK_AT_S.map((from: number): number => Math.round((clip.momentAt + from) * 100) / 100) : []) {
+                const file: string = `${name}/frame-${String(frames.length + 1).padStart(2, "0")}.png`;
+                if (second >= 0 && second < (clip as EdgeClip).seconds && (await stillOf(path.join(options.workDir, (clip as EdgeClip).file), path.join(options.workDir, file), second))) {
+                    const size: { width: number; height: number } | undefined = pngSize(path.join(options.workDir, file));
+                    if (size) {
+                        frames.push({ file, ...size, says: `second ${second.toFixed(1)}` });
+                        seconds.push(second);
+                    }
+                }
+            }
+            if (pictures.length === 0) {
+                return false;
+            }
+            const { picture, frame } = spotOf(await this.ask(options, name, spotPrompt(options.game, result.title, f, pictures, frames)), pictures, frames);
+            if (picture) {
+                f.shot = shown[picture.index].file;
+                f.spot = picture.spot;
+            }
+            if (clip && frame) {
+                clip.momentAt = seconds[frame.index];
+                clip.spot = frame.spot;
+            }
+            return picture !== undefined;
+        } finally {
+            rmSync(folder, { recursive: true, force: true });
+        }
+    }
+
     /** Asks the trainer, the prompt kept beside the run under `name`. */
     private ask(options: EdgeTestOptions, name: string, prompt: string): Promise<string> {
         mkdirSync(path.join(options.workDir, "prompts"), { recursive: true });
         writeFileSync(path.join(options.workDir, "prompts", `${name}.md`), prompt);
         return this.deps.ask(prompt, options.workDir, options.signal);
     }
+}
+
+/** A PNG's width and height, from its first bytes; none: it is not one. */
+export function pngSize(file: string): { width: number; height: number } | undefined {
+    const head: Buffer = existsSync(file) ? readFileSync(file).subarray(0, 24) : Buffer.alloc(0);
+    return head.length === 24 && head.toString("latin1", 1, 4) === "PNG" ? { width: head.readUInt32BE(16), height: head.readUInt32BE(20) } : undefined;
 }
 
 /** At most `count` of them, from the first to the last, evenly apart. */

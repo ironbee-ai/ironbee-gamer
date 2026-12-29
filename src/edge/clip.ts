@@ -6,7 +6,7 @@
  */
 
 import { execFile } from "child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
+import { existsSync, linkSync, mkdtempSync, readdirSync, rmSync, statSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 import { EdgeClip } from "./types";
@@ -16,8 +16,10 @@ const BEFORE_MS: number = 5_000;
 const AFTER_MS: number = 3_000;
 /** The shortest a clip is, when the try is that long. */
 const SHORTEST_MS: number = 5_000;
+/** The recorder's frames a second, and a clip's: more, for the moment itself is played slower than the clock and has more to show. */
 const FPS: number = 25;
 const FRAME_MS: number = 1_000 / FPS;
+const CLIP_FPS: number = 60;
 const MAX_WIDTH: number = 1_280;
 const FFMPEG_MS: number = 60_000;
 /** Played faster than this beside the clock, a recording has too few frames for the game's own speed. */
@@ -57,17 +59,13 @@ export function wallAt(marks: Mark[], gameMs: number): number {
     return a.wallMs + ((b.wallMs - a.wallMs) * (gameMs - a.gameMs)) / (b.gameMs - a.gameMs);
 }
 
-/** The recording's frames to show and how long each stands, in order (`first`: the recording's moment frame 0 was taken from). */
-export function framesOf(marks: Mark[], fromMs: number, toMs: number, first: number): Array<{ frame: number; ms: number }> {
-    const out: Array<{ frame: number; ms: number }> = [];
-    for (let at: number = fromMs; at < toMs; at += FRAME_MS) {
-        const frame: number = Math.max(0, Math.round((wallAt(marks, at) - first) / FRAME_MS));
-        const last: { frame: number; ms: number } | undefined = out[out.length - 1];
-        if (last && last.frame >= frame) {
-            last.ms += FRAME_MS;
-        } else {
-            out.push({ frame, ms: FRAME_MS });
-        }
+/** The recording's frame each frame of the clip shows, in order (`first`: the recording's moment frame 0 was taken from). */
+export function framesOf(marks: Mark[], fromMs: number, toMs: number, first: number): number[] {
+    const out: number[] = [];
+    const count: number = Math.round(((toMs - fromMs) * CLIP_FPS) / 1_000);
+    for (let i: number = 0; i < count; i++) {
+        const frame: number = Math.max(0, Math.round((wallAt(marks, fromMs + (i * 1_000) / CLIP_FPS) - first) / FRAME_MS));
+        out.push(Math.max(frame, out[i - 1] ?? 0));
     }
     return out;
 }
@@ -109,14 +107,10 @@ export async function cutClip(video: TryVideo, atMs: number, name: string, runDi
         const read: string[] = ["-y", "-loglevel", "error", "-ss", (start / 1_000).toFixed(3), "-t", ((length + 2 * FRAME_MS) / 1_000).toFixed(3), "-i", video.file];
         if (await run(ffmpeg, [...read, "-vf", `fps=${FPS},${size}`, "-q:v", "3", path.join(work, "f%06d.jpg")])) {
             const have: number = readdirSync(work).length;
-            const frames: Array<{ frame: number; ms: number }> = framesOf(video.marks, fromMs, toMs, start);
-            const file: (frame: number) => string = (frame: number): string => `file 'f${String(Math.min(have, frame + 1)).padStart(6, "0")}.jpg'`;
+            const frames: number[] = framesOf(video.marks, fromMs, toMs, start);
             if (have > 0 && frames.length > 0) {
-                const list: string = path.join(work, "list.txt");
-                // The last picture is named again: the joiner drops the time of the last one.
-                const lines: string[] = frames.flatMap((f: { frame: number; ms: number }): string[] => [file(f.frame), `duration ${(f.ms / 1_000).toFixed(3)}`]);
-                writeFileSync(list, `${[...lines, file(frames[frames.length - 1].frame)].join("\n")}\n`);
-                const join: string[] = ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", list, "-vf", `fps=${FPS}`, "-t", seconds.toFixed(1)];
+                frames.forEach((frame: number, i: number): void => linkSync(path.join(work, `f${String(Math.min(have, frame + 1)).padStart(6, "0")}.jpg`), path.join(work, `s${String(i + 1).padStart(6, "0")}.jpg`)));
+                const join: string[] = ["-y", "-loglevel", "error", "-framerate", String(CLIP_FPS), "-i", path.join(work, "s%06d.jpg")];
                 if ((await run(ffmpeg, [...join, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-movflags", "+faststart", out])) && existsSync(out) && statSync(out).size > 0) {
                     return { file: rel(out), seconds, momentAt };
                 }
@@ -128,4 +122,14 @@ export async function cutClip(video: TryVideo, atMs: number, name: string, runDi
     rmSync(out, { force: true });
     // No ffmpeg: the recording itself, the part to show and how fast named.
     return { file: rel(video.file), seconds, momentAt, part: { from: start / 1_000, to: (start + length) / 1_000 } };
+}
+
+/** Pictures no wider than this are looked at whole: a larger one is made smaller on the way, and a place in it with it. */
+const LOOKED_AT_WIDTH: number = 1_280;
+
+/** A copy of a picture, or of the frame `second` into a video, as a PNG to look at; whether it was made. */
+export async function stillOf(source: string, out: string, second?: number, ffmpeg: string = "ffmpeg"): Promise<boolean> {
+    rmSync(out, { force: true });
+    const at: string[] = second === undefined ? [] : ["-ss", Math.max(0, second).toFixed(3)];
+    return (await run(ffmpeg, ["-y", "-loglevel", "error", ...at, "-i", source, "-frames:v", "1", "-vf", `scale='min(${LOOKED_AT_WIDTH},iw)':-1`, out])) && existsSync(out);
 }

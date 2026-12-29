@@ -41,8 +41,10 @@ export interface Status {
     trainer: Health & { provider: string; model: string; effort?: string; answeredByName?: string };
 }
 
-export interface Clip { file: string; seconds: number; momentAt: number; part?: { from: number; to: number }; later?: boolean }
-export interface Finding { kind: string; severity: SeverityName; what: string; expected: string; shot?: string; clip?: Clip; again?: boolean }
+/** Where a fault is in a picture, in parts of its width and height; no box: it is no thing at a place. */
+export interface Spot { label: string; box?: { x: number; y: number; width: number; height: number } }
+export interface Clip { file: string; seconds: number; momentAt: number; part?: { from: number; to: number }; later?: boolean; spot?: Spot }
+export interface Finding { kind: string; severity: SeverityName; what: string; expected: string; shot?: string; spot?: Spot; clip?: Clip; again?: boolean }
 export interface Shot { file: string; gameMs: number; label: string }
 export interface Case {
     id: string; title: string; area: string; why: string; how: string; expected: string; verdict: Verdict; seen: string;

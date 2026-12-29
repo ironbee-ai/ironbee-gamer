@@ -9,7 +9,7 @@ for the trainer are about playing). Stages 2 to 4 run in rounds of at most 12 ca
 reply risk its being cut off), each planned from the results before it and what was named in `more`, until `more` is
 empty, no case is given, or `cases` (else `MAX_CASES`) is reached.
 
-`EdgeTester.test` (edge-tester.ts), in five stages (its own `RunProgress`):
+`EdgeTester.test` (edge-tester.ts), in six stages (its own `RunProgress`):
 
 1. **The normal play**: the page's code collected (`collectPageCode`, shared with the page reader), then the profile's
    rules as code play as long as any case may (so its end screen is seen), with pictures and samples. Every other picture is compared with these, and they are
@@ -25,6 +25,7 @@ empty, no case is given, or `cases` (else `MAX_CASES`) is reached.
 4. **Again**: the scripts that never said it happened, or said so when the judge sees it had not (`missed`), are written again from their readings and tried once more, or the
    trainer says why the game never lets it happen.
 5. **A second look**: each case with a finding is tried once more; a finding carries `again` (seen twice or not).
+6. **Where it is** (`spotAll`, `spotPrompt`): each finding's picture in which it is plainest and its place there (below).
 
 The judgements (`judgePrompt`) run beside the tries, three at a time, from the pictures (Read) and the thinned readings:
 behaviour and what is drawn, always both. A verdict is `bug` exactly when there are findings (`judgementOf`); the page's
@@ -49,11 +50,27 @@ game time, else when it happened): 5 s before, 3 s after, `fault-N.mp4` beside t
 `{ file, seconds, momentAt }`. The frames are put back on the game's time (ffmpeg's concat), so a pause for a picture is
 no pause in it. Without ffmpeg the whole recording is kept and `part` names the seconds to show.
 
-A game that ran over 1.6 times as fast as the clock is choppy at the recorder's 25 frames a second: its clip is taken
-from the second look, played in real time. A finding not seen again keeps the clip of its first try.
+The second look plays each finding's moment (1.6 s before to 1.4 s after, `slowAt`) at 0.3 of the clock's speed: the
+recorder's 25 frames a second then hold every frame the game drew there, and the clip (60 a second) shows them slowly
+without any made up in between. A finding seen again is shown from it; one not seen again keeps the clip of its first
+try. A game that ran over 1.6 times as fast as the clock is choppy: its whole second look is played in real time.
 
-`ibgamer film-faults <run>` makes the videos of a kept test: each case with a fault is played again as `try.json` says
+The page's player (`FaultVideo`, ui/src/parts/report.tsx) runs a clip at the game's speed, slows to 0.3 from 0.8 s before
+`momentAt` to 0.5 s after, and all but stands on the moment's own frame while the place is marked. The file itself is not
+slowed: its seconds are the game's.
+
+## Where a fault is
+
+`EdgeFinding.spot` (in `shot`) and `EdgeClip.spot` (in the frame at `momentAt`): `{ label, box? }`, the box in parts of the
+picture's width and height, none for what is no thing at a place (a key that does nothing). The trainer is shown the
+picture named for the fault, the three nearest to it and 17 frames of the clip around its moment (copies at most 1280
+wide, in `spot-<case>-<n>/`, removed after), and answers in pixels. It may name a plainer picture (`shot` follows) and the
+frame the fault is really in (`momentAt` follows). An answer that is of no use leaves the fault unmarked, never undone.
+The page draws it (ui/src/parts/spot.tsx): the frame, the rest a little darker, the label.
+
+`ibgamer film-faults <run>` makes the videos and the marks of a kept test: each case with a fault is played again as `try.json` says
 (its watch expression from there, else from `plan.json`), the clip marked `later`; one that does not happen again has none.
+`--again` films those that have a video too. The marks need the trainer; without it only the videos are made.
 
 A verdict is a model's reading of still pictures and numbers: look at the pictures before a finding is called a bug.
 Some games do not replay a seed frame for frame, so there `again: false` can be chance.

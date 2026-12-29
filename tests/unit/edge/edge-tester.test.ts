@@ -1,5 +1,5 @@
 import { OpenRequest, StepRequest, StepResult } from "../../../src/devtools/protocol";
-import { EdgeTester, EdgeTestOptions, watchedRead } from "../../../src/edge/edge-tester";
+import { EdgeTester, EdgeTestOptions, pngSize, watchedRead } from "../../../src/edge/edge-tester";
 import { EdgeReport, EdgeResult, EdgeVerdict, FindingKind } from "../../../src/edge/types";
 import { Profile } from "../../../src/game/types";
 import { RunProgress } from "../../../src/run/progress";
@@ -12,6 +12,17 @@ import vm from "vm";
 
 const TEACHER: string = 'function teach(state) { return !state.air && state.dx > 10 && state.dx < 40 ? "JUMP" : "NOOP"; }';
 const CRASH: string = 'function drive(input) { return { hold: [], happened: input.score.over ? "hit it" : null }; }';
+
+const noWait: (ms: number) => Promise<void> = async (): Promise<void> => undefined;
+
+/** A PNG's first bytes: all that its size is read from. */
+function png(width: number, height: number): Buffer {
+    const head: Buffer = Buffer.alloc(24);
+    head.write("\u0089PNG\r\n\u001a\n", 0, "latin1");
+    head.writeUInt32BE(width, 16);
+    head.writeUInt32BE(height, 20);
+    return head;
+}
 
 /** The runner with pictures, a `watch` as the page would read it, and the errors a test asks for. */
 class TestedGame extends FakeGame {
@@ -50,7 +61,7 @@ class TestedGame extends FakeGame {
 
     override async screenshot(...[dir, name]: string[]): Promise<string> {
         const file: string = path.join(dir, `${name}.png`);
-        writeFileSync(file, "png");
+        writeFileSync(file, png(200, 100));
         return file;
     }
 }
@@ -60,6 +71,7 @@ interface Script {
     judge?: (prompt: string) => Record<string, unknown>;
     repair?: Record<string, unknown>;
     again?: boolean[];
+    spot?: Record<string, unknown>;
 }
 
 /** A trainer that answers each kind of prompt. */
@@ -77,6 +89,9 @@ function trainer(script: Script): { ask: (prompt: string) => Promise<string>; pr
             }
             if (prompt.includes("THE SECOND TRY")) {
                 return JSON.stringify({ again: script.again ?? [] });
+            }
+            if (prompt.includes("show them where to look")) {
+                return JSON.stringify(script.spot ?? {});
             }
             return JSON.stringify(script.judge?.(prompt) ?? { verdict: "ok", seen: "As it should." });
         },
@@ -99,7 +114,7 @@ describe("EdgeTester", () => {
     });
 
     function test(asked: { ask: (prompt: string) => Promise<string> }, options: Partial<EdgeTestOptions> = {}): Promise<EdgeReport> {
-        return new EdgeTester({ openBrowser: (): TestedGame => new TestedGame(), ask: asked.ask }).test({ game: fakeGameDefinition(), profile, workDir: dir, ...options });
+        return new EdgeTester({ sleep: noWait, openBrowser: (): TestedGame => new TestedGame(), ask: asked.ask }).test({ game: fakeGameDefinition(), profile, workDir: dir, ...options });
     }
 
     function result(report: EdgeReport, id: string): EdgeResult {
@@ -258,13 +273,24 @@ describe("EdgeTester", () => {
             judge: (prompt: string): Record<string, unknown> => (prompt.includes("THE CASE: Runs into it") ? { verdict: "bug", seen: "It sank.", findings: [{ kind: "visual", severity: "high", what: "Half of it is under the ground" }] } : { verdict: "ok", seen: "Fine." }),
             again: [false],
         });
-        const report: EdgeReport = await new EdgeTester({ openBrowser: (): TestedGame => new FilmedGame(), ask: asked.ask }).test({ game: fakeGameDefinition(), profile, workDir: dir });
+        const report: EdgeReport = await new EdgeTester({ sleep: noWait, openBrowser: (): TestedGame => new FilmedGame(), ask: asked.ask }).test({ game: fakeGameDefinition(), profile, workDir: dir });
         const file: string = result(report, "crash").findings[0].clip?.file as string;
         expect(file).toMatch(/^cases\/crash\/film-\d+\.webm$/);
         expect(result(report, "crash").findings[0].clip?.later).toBeUndefined();
         const films: string[] = (readdirSync(dir, { recursive: true }) as string[]).filter((f: string): boolean => f.endsWith(".webm"));
         expect(films).toEqual([file]);
         expect(readFileSync(path.join(dir, "edge-report.md"), "utf-8")).toContain(`([video](${file}))`);
+    });
+
+    it("marks where each fault is, in the picture that shows it plainest, and leaves nothing of the looking behind", async () => {
+        const plan: Record<string, unknown> = { cases: [{ id: "crash", title: "Runs into it", script: CRASH, seconds: 5 }] };
+        const judge: (prompt: string) => Record<string, unknown> = (prompt: string): Record<string, unknown> => (prompt.includes("THE CASE: Runs into it") ? { verdict: "bug", seen: "It sank.", findings: [{ kind: "visual", severity: "high", what: "Half of it is under the ground", shot: "cases/crash/shot-1.png" }] } : { verdict: "ok", seen: "Fine." });
+        const report: EdgeReport = await test(trainer({ plan, judge, again: [true], spot: { label: "Half under the ground", picture: "cases/crash/shot-2.png", inPicture: [20, 50, 60, 100] } }));
+        expect(result(report, "crash").findings[0]).toMatchObject({ shot: "cases/crash/shot-2.png", spot: { label: "Half under the ground", box: { x: 0.1, y: 0.5, width: 0.2, height: 0.5 } } });
+        expect(readdirSync(dir).filter((f: string): boolean => f.startsWith("spot-"))).toEqual([]);
+        // An answer that is of no use leaves the fault as it was.
+        expect(result(await test(trainer({ plan, judge, again: [true] })), "crash").findings[0]).toMatchObject({ shot: "cases/crash/shot-1.png" });
+        expect(pngSize(path.join(dir, "nowhere.png"))).toBeUndefined();
     });
 
     it("films the faults of a test kept before videos: each case again as it was, no trainer asked", async () => {
@@ -285,7 +311,7 @@ describe("EdgeTester", () => {
         const kept: { case: { watch?: string } } = JSON.parse(readFileSync(tryFile, "utf-8")) as { case: { watch?: string } };
         delete kept.case.watch;
         writeFileSync(tryFile, JSON.stringify(kept));
-        const filmed: number = await new EdgeTester({ openBrowser: (): TestedGame => new FilmedGame(), ask: (): Promise<string> => Promise.reject(new Error("asked")) }).filmReport({ game: fakeGameDefinition(), profile, workDir: dir }, report);
+        const filmed: number = await new EdgeTester({ sleep: noWait, openBrowser: (): TestedGame => new FilmedGame(), ask: (): Promise<string> => Promise.reject(new Error("asked")) }).filmReport({ game: fakeGameDefinition(), profile, workDir: dir }, report);
         expect(filmed).toBe(1);
         expect(result(report, "crash").findings[0].clip).toMatchObject({ later: true });
     });

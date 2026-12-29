@@ -38,7 +38,7 @@ import { FindStartOptions, FoundStart, StartFinder } from "../reader/start-finde
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
 import { checkpointFor, checkpointProfileVersion, checkpointsToServe, currentCheckpoints, LayaServers, LayaSetup } from "../distill/laya-play";
 import { checkLayaPython, LayaCheckpoint, layaCheckpoints, layaPortLockFile, layaScriptsDir, LayaServerHandle, refuseHeldLayaPort, startLayaServer } from "../distill/laya-runtime";
-import { EdgeTester } from "../edge/edge-tester";
+import { EdgeTester, EdgeTestOptions } from "../edge/edge-tester";
 import { MAX_CASE_SECONDS, MAX_CASES } from "../edge/prompts";
 import { REPORT_FILE, VERDICT_WORDS } from "../edge/report";
 import { readTestSettings } from "../config/settings";
@@ -838,11 +838,12 @@ program
 
 program
     .command("film-faults")
-    .description("Make the videos of the faults a kept test found: each case with one is played again as it was and filmed; nothing is judged again")
+    .description("Make the videos of the faults a kept test found (each case with one is played again as it was and filmed) and mark where in the picture and the video each fault is; nothing is judged again")
     .argument("<run>", "the test's run id (its folder's name)")
     .option("--low-faults", "small faults too (default: as set in the UI, off until it is turned on there)")
+    .option("--again", "film those that have a video too")
     .option("--headed", "show the browser window")
-    .action(async (runId: string, opts: { lowFaults?: boolean; headed?: boolean }): Promise<void> => {
+    .action(async (runId: string, opts: { lowFaults?: boolean; again?: boolean; headed?: boolean }): Promise<void> => {
         const config: GamerConfig = loadConfig();
         const lib: Library = library(config);
         const store: RunStore = new RunStore(config.runsDir);
@@ -858,24 +859,27 @@ program
         process.once("SIGINT", stop);
         const daemon: DaemonHandle = await startDaemon(config, opts.headed);
         try {
-            const filmed: number = await new EdgeTester({
+            const tester: EdgeTester = new EdgeTester({
                 openBrowser: (): GameBrowser => gameBrowser(daemon.baseUrl, lib),
-                ask: (): Promise<string> => Promise.reject(new Error("no trainer is asked while a fault is filmed")),
-            }).filmReport(
-                {
-                    game,
-                    ...(profile ? { profile } : {}),
-                    ...(customScript ? { customScript } : {}),
-                    workDir: store.runDir(record.id),
-                    low: opts.lowFaults ?? readTestSettings(config.home).lowFaults,
-                    signal: abort.signal,
-                    onPhase: (text: string): void => console.log(`— ${text}`),
-                    onLog: (line: string): void => console.log(line),
-                },
-                record.edge,
-                (): void => store.save(record)
-            );
-            console.log(`${game.name}: ${filmed} video(s). Report: ${path.join(store.runDir(record.id), REPORT_FILE)}`);
+                ask: (prompt: string, workDir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, workDir, signal),
+            });
+            const options: EdgeTestOptions = {
+                game,
+                ...(profile ? { profile } : {}),
+                ...(customScript ? { customScript } : {}),
+                workDir: store.runDir(record.id),
+                low: opts.lowFaults ?? readTestSettings(config.home).lowFaults,
+                signal: abort.signal,
+                onPhase: (text: string): void => console.log(`— ${text}`),
+                onLog: (line: string): void => console.log(line),
+            };
+            const filmed: number = await tester.filmReport(options, record.edge, (): void => store.save(record), opts.again);
+            const trainer: { ok: boolean; detail: string } = trainerHealth(config.trainer);
+            const marked: number = trainer.ok ? await tester.spotAll(options, record.edge, (): void => store.save(record)) : 0;
+            if (!trainer.ok) {
+                console.log(`the faults are not marked: ${trainer.detail}`);
+            }
+            console.log(`${game.name}: ${filmed} video(s), ${marked} fault(s) marked. Report: ${path.join(store.runDir(record.id), REPORT_FILE)}`);
         } finally {
             process.removeListener("SIGINT", stop);
             await daemon.stop();

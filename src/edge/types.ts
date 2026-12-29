@@ -115,6 +115,14 @@ export interface EdgeTry {
     error?: string;
 }
 
+/** Where a fault is in a picture. */
+export interface EdgeSpot {
+    /** What to see there, in a few words. */
+    label: string;
+    /** The place, in parts (0 to 1) of the picture's width and height; none: it is no thing at a place (a key that does nothing). */
+    box?: { x: number; y: number; width: number; height: number };
+}
+
 /** A fault's moments as a video. */
 export interface EdgeClip {
     /** Its path in the run's folder. */
@@ -127,6 +135,8 @@ export interface EdgeClip {
     part?: { from: number; to: number };
     /** Filmed on a later try, not on the one that was judged. */
     later?: boolean;
+    /** Where the fault is in the frame at `momentAt`. */
+    spot?: EdgeSpot;
 }
 
 export interface EdgeFinding {
@@ -136,6 +146,8 @@ export interface EdgeFinding {
     expected: string;
     /** The picture that shows it, by its path in the run's folder. */
     shot?: string;
+    /** Where the fault is in `shot`. */
+    spot?: EdgeSpot;
     /** The seconds around it; none: nothing was filmed. */
     clip?: EdgeClip;
     /** Seen again when the case was tried once more; none: it was not tried again. */

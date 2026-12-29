@@ -1,4 +1,4 @@
-import { againOf, EdgePlan, Judgement, judgementOf, planOf, repairOf, thinTicks } from "../../../src/edge/prompts";
+import { againOf, EdgePlan, Judgement, judgementOf, LookedAt, planOf, repairOf, spotOf, thinTicks } from "../../../src/edge/prompts";
 import { EdgeArea, EdgeShot, EdgeTick, EdgeVerdict, FindingKind, Severity } from "../../../src/edge/types";
 
 const SCRIPT: string = "function drive() { return null; }";
@@ -72,5 +72,22 @@ describe("the other replies", () => {
             expect(thin.some((t: EdgeTick): boolean => t.ms === ms)).toBe(true);
         }
         expect(thinTicks(ticks.slice(0, 10), undefined)).toHaveLength(10);
+    });
+});
+
+describe("spotOf", () => {
+    const pictures: LookedAt[] = [{ file: "spot-a-1/picture-1.png", width: 1_000, height: 500, says: "play begins" }];
+    const frames: LookedAt[] = [{ file: "spot-a-1/frame-01.png", width: 200, height: 100, says: "second 4.8" }, { file: "spot-a-1/frame-02.png", width: 200, height: 100, says: "second 5.0" }];
+
+    it("gives the fault's place in parts of the picture and of the video's frame, kept inside it", () => {
+        const spots: ReturnType<typeof spotOf> = spotOf('{"label": "Arm goes into the car.", "picture": "./spot-a-1/picture-1.png", "inPicture": [100, 50, 300, 250], "frame": "frame-02.png", "inFrame": [250, 80, 150, 20]}', pictures, frames);
+        expect(spots.picture).toEqual({ index: 0, spot: { label: "Arm goes into the car", box: { x: 0.1, y: 0.1, width: 0.2, height: 0.4 } } });
+        expect(spots.frame).toEqual({ index: 1, spot: { label: "Arm goes into the car", box: { x: 0.75, y: 0.2, width: 0.25, height: 0.6 } } });
+    });
+
+    it("has no box for what is no thing at a place, and nothing for a picture that was not shown", () => {
+        const spots: ReturnType<typeof spotOf> = spotOf('{"label": "N does nothing", "picture": "spot-a-1/picture-1.png", "inPicture": null, "frame": "made-up.png", "inFrame": [1, 2, 3, 4]}', pictures, frames);
+        expect(spots).toEqual({ picture: { index: 0, spot: { label: "N does nothing" } } });
+        expect(spotOf('{"label": "x", "picture": "spot-a-1/picture-1.png", "inPicture": [5, 5, 5, 9]}', pictures, []).picture?.spot.box).toBeUndefined();
     });
 });

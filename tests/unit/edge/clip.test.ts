@@ -32,11 +32,19 @@ describe("a fault's video", () => {
     });
 
     it("skips what was recorded while the game stood still, and gives every moment its game time", () => {
-        const frames: Array<{ frame: number; ms: number }> = framesOf(MARKS, 0, 2_000, 0);
-        expect(frames.reduce((sum: number, f: { ms: number }): number => sum + f.ms, 0)).toBe(2_000);
+        const frames: number[] = framesOf(MARKS, 0, 2_000, 0);
+        // 60 a second, whatever the recorder's own.
+        expect(frames).toHaveLength(120);
         // Frames 50 to 100 are the two seconds it stood still.
-        expect(frames.filter((f: { frame: number }): boolean => f.frame > 52 && f.frame < 98)).toEqual([]);
-        expect(frames.map((f: { frame: number }): number => f.frame)).toEqual([...frames].map((f: { frame: number }): number => f.frame).sort((a: number, b: number): number => a - b));
+        expect(frames.filter((f: number): boolean => f > 52 && f < 98)).toEqual([]);
+        expect(frames).toEqual([...frames].sort((x: number, y: number): number => x - y));
+    });
+
+    it("has more frames of what was played slowly, and never goes back", () => {
+        const slow: Mark[] = [{ wallMs: 0, gameMs: 0 }, { wallMs: 1_000, gameMs: 1_000 }, { wallMs: 5_000, gameMs: 2_000 }];
+        const distinct: (from: number, to: number) => number = (from: number, to: number): number => new Set(framesOf(slow, from, to, 0)).size;
+        expect(distinct(0, 1_000)).toBeLessThanOrEqual(26);
+        expect(distinct(1_000, 2_000)).toBe(60);
     });
 
     it("tells a try that ran too fast for its recording", () => {

@@ -515,8 +515,9 @@ sizes. Each is tried in the real game from a fresh load, the game's rules playin
 try is judged from its pictures and its readings: did it happen, did the game do right, and is everything drawn as it
 should be, with nothing missing, floating or cut off. A case that missed is tried again once, and a fault found is
 looked for a second time. It decides by itself what to try and how many, for any game, round after round, each planned
-from what the last one found, until nothing worth trying is left (40 at most; `--cases` sets fewer). The game's **Faults** page lists what came of each, with the pictures; `edge-report.md` in the run's folder
-says the same. A rich game takes an hour or more; Stop keeps what was found.
+from what the last one found, until nothing worth trying is left (40 at most; `--cases` sets fewer). The game's **Faults**
+page lists what came of each: every fault with a short video that slows down where it happens, and the place marked in
+the picture (the videos need `ffmpeg`). `edge-report.md` in the run's folder says the same. A rich game takes an hour or more; Stop keeps what was found.
 
 It takes the trainer a call to plan and one per case, and the game a play per case. The verdicts are a model's: look at
 the pictures before calling a finding a bug.
