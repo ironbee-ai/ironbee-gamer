@@ -18,10 +18,11 @@ You can watch the game being played in a local web UI, with each decision beside
 engine chose, its probabilities and how long it took. It can also test a game: it works out the edge
 cases, tries them, and shows each fault it finds in a short video.
 
-[![The web UI while Laya plays Flappy Bird: the game's live view, and beside it the score, the decisions and how sure Laya is of each](docs/images/ui.gif)](docs/images/ui.png)
+[![The web UI while Low Sun Canyon is played: the game's live view, and beside it the score, the decisions and the move chosen now](docs/images/ui.gif)](docs/images/ui.png)
 
-*Laya playing Flappy Bird in the UI, twenty seconds of it. Beside the game: the score, each decision as it is made
-(`flap` or `wait`) and how long it took. Click it for a still at full size.*
+*Low Sun Canyon, a longboard race drawn in 3D, played by its rules as code.
+Beside the game: the score, the time, and each decision as it is made. Click it for a still at full size. Low Sun is
+made by [brandongalang](https://x.com/brandongalang) and is not part of the library.*
 
 ```
 page (canvas / engine)
@@ -134,6 +135,33 @@ ibgamer play pop-the-lock --lag 45   # real time simulated on the paused clock: 
 ibgamer play dino --tick 48          # tried with 48 ms of game time between two decisions instead of the version's tick
 ```
 
+## The web UI
+
+![The home page: the game tested last, the latest runs, your games, what training gained and the faults found](docs/images/home.png)
+
+| Page | What it is for |
+|---|---|
+| **Home** | the game tested last, the latest runs, your games, how much training gained and the faults found |
+| **Library** | every game with its best score and what it is ready for: trained, tested, added by you |
+| **A game** | the live view, and beside it who plays (**Rules**, **Laya** or **Jev**), **Play**, **Train** and **Test** |
+| **Activity** | every play, training and test that was kept |
+| **Settings** | the trainer and its model, whether tests report low faults, and which players are ready |
+
+**Search games** (⌘K, or Ctrl+K) opens any game, and **Add game** adds one, both from every page. The line under
+the buttons on a game's page (`v6, 60 seconds, random seed`) opens the rest: the version, the seconds, how many
+times, the seed and the game clock.
+
+Below the live view, a game has four tabs:
+
+- **Overview**: the score of each version, how far the game is (added, has rules, Laya knows it, plays in real time)
+  with a button for what is left, and how it is played.
+- **Versions**: what the trainer changed in each and what it scored. **Look** shows its rules and how it reads the
+  game, **Use** makes it the one that plays.
+- **Faults**: what the last test found, each with its video ([Testing a game](#testing-a-game-its-edge-cases)).
+- **Runs**: the game's plays, trainings and tests.
+
+![The library: each game's cover, whether it is trained or has faults, and its best score](docs/images/library.png)
+
 ## The library
 
 The library lists every game the app knows how to reach, start and measure, together with the
@@ -170,7 +198,7 @@ The library has two roots that act as one:
   tests replay).
 - **Yours** (`~/.ibgamer/library`, or `IBGAMER_LIBRARY_DIR`): games you add, and every version
   training makes. A trained built-in game gets its new versions here, beside the shipped ones.
-  You can always make an older version active again.
+  You can always make an older version active again (**Use**, on the game's Versions tab).
 
 ```
 <game>/game.json            how to reach, start and measure it — never how to play it
@@ -210,7 +238,8 @@ read with `HF_TOKEN`, else the token `hf auth login` keeps.
 
 ### Adding a game
 
-In the UI, press **Add game**. A guided dialog takes a URL to a playable game in four steps:
+In the UI, press **Add game**. A guided dialog takes the address of a playable game, or an Android game's APK
+file (played on the emulator: [docs/claude-md/android.md](docs/claude-md/android.md)), in four steps:
 
 1. **Page.** The page is opened and looked at. The verdict says what draws the game and how it
    will be read: a 2D canvas, Phaser, PixiJS, Cocos or Three.js by a generic adapter (a Three.js game by
@@ -230,10 +259,10 @@ In the UI, press **Add game**. A guided dialog takes a URL to a playable game in
    the engine are told the game is; the trainer proposes it when it read the game's code, for you
    to check — and the score: read by the trainer from what it perceives, or a page expression you
    know. A **Next** that stays grey says what it waits for.
-4. **Engine.** Laya (local, fast; the trainer writes the rules as code and Laya learns them) or
+4. **Player.** The rules as code, Laya (local, fast; the trainer writes the rules as code and Laya learns them) or
    Jev (hosted; reads the rules as text). Training can start right away.
 
-The game's page then shows a checklist (added → rules trained → Laya taught → playable) with the
+The game's page then says how far it is (added, has rules, Laya knows it, plays in real time) with the
 next step's button. A running training or distillation shows its stages, a progress bar, the time
 left and the results so far. The first training run samples the page, asks the trainer for an
 extractor and actions, saves that first profile as v1 and then tunes it.
@@ -382,7 +411,7 @@ so `ibgamer train` uses it too; `IBGAMER_TRAINER_PROVIDER` / `IBGAMER_TRAINER_MO
 
 ## Testing a game: its edge cases
 
-**Test** (or `ibgamer test <game>`) uses the player the other way round: to find what is wrong with the game. The
+**Test** on a game's page (or `ibgamer test <game>`) uses the player the other way round: to find what is wrong with the game. The
 trainer reads the game's rules, its code and pictures of it played normally, and works out its edge cases as an expert
 tester would: everything that can be hit, how far things go, opposite keys, restarts at awkward moments, other window
 sizes. Each is tried in the real game from a fresh load, the game's rules playing up to where the case begins. Then each
@@ -393,10 +422,16 @@ from what the last one found, until nothing worth trying is left (40 at most; `-
 page lists what came of each: every fault with a short video that slows down where it happens, and the place marked in
 the picture (the videos need `ffmpeg`). `edge-report.md` in the run's folder says the same. A rich game takes an hour
 or more; Stop keeps what was found.
+Faults of low severity are left out unless **Show low faults** is on in Settings (`--low-faults`).
 
-![The Faults page of Flappy Bird: the list of faults on the left, and on the right the picture of one with its place marked and enlarged](docs/images/faults.png)
+![The Faults page: the list of faults on the left, and on the right the picture of one with its place marked](docs/images/faults.png)
 
-![A fault's video slowing down as the bird vanishes into a solid pipe, the place marked](docs/images/fault.gif)
+*A test of Low Sun Canyon: 41 cases, 10 of them with faults. **Where it is** shows the place in the picture: the car cuts off
+the rider's arm and shoulder.*
+
+![A fault's video slowing down as the rider passes a car, the place marked](docs/images/fault.gif)
+
+*The same kind of fault in its video: it slows down as the rider passes, holds and marks the place, and goes on.*
 
 It takes the trainer a call to plan and one per case, and the game a play per case. The verdicts are a model's: look at
 the pictures before calling a finding a bug.
