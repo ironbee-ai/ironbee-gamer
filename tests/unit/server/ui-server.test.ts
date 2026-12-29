@@ -289,6 +289,71 @@ describe("the UI server", (): void => {
         }
     });
 
+    it("starts a test of a game, its edge cases counted and capped, and refuses one without the trainer or for a version there is not", async (): Promise<void> => {
+        const ready: (c: GamerConfig, root: string) => GamerConfig = (c: GamerConfig, root: string): GamerConfig => ({
+            ...c,
+            daemon: { ...c.daemon, url: UNREACHABLE_DAEMON },
+            trainer: { ...c.trainer, command: script(root, "claude", "exit 0") },
+        });
+        const t: TestUi = await startTestUi(ready);
+        try {
+            expect((await call(t.port, "POST", "/api/runs", { kind: "test", gameId: "no-such-game" })).status).toBe(404);
+            expect((await call(t.port, "POST", "/api/runs", { kind: "test", gameId: "fake-runner", cases: 41 })).body).toEqual({ error: "cases must be a whole number in [1, 40]" });
+            expect((await call(t.port, "POST", "/api/runs", { kind: "test", gameId: "fake-runner", version: 9 })).status).toBe(400);
+            expect((await call(t.port, "GET", "/api/runs")).body).toMatchObject({ runs: [], current: null });
+            const started: { status: number; body: Record<string, unknown> } = await call(t.port, "POST", "/api/runs", { kind: "test", gameId: "fake-runner", cases: 3, note: " turn round " });
+            expect(started.status).toBe(202);
+            expect(started.body.run).toMatchObject({ kind: "test", version: 1, settings: { episodes: 3, gameSeconds: 5, note: "turn round" } });
+        } finally {
+            await t.ui.close();
+            rmSync(t.root, { recursive: true, force: true });
+        }
+        const none: TestUi = await startTestUi((c: GamerConfig): GamerConfig => ({ ...c, trainer: { ...c.trainer, command: "no-such-cli" } }));
+        try {
+            const refused: { status: number; body: Record<string, unknown> } = await call(none.port, "POST", "/api/runs", { kind: "test", gameId: "fake-runner" });
+            expect(refused.status).toBe(400);
+            expect(String(refused.body.error)).toMatch(/^The trainer is not ready/);
+        } finally {
+            await none.ui.close();
+            rmSync(none.root, { recursive: true, force: true });
+        }
+    });
+
+    it("keeps whether tests report small faults, off at first, and shows those of a test kept with them only while it is on", async (): Promise<void> => {
+        const finding: (severity: string) => Record<string, unknown> = (severity: string): Record<string, unknown> => ({ kind: "visual", severity, what: `a ${severity} one`, expected: "" });
+        const { ui, port, root }: TestUi = await startTestUi((config: GamerConfig, at: string): GamerConfig => {
+            const dir: string = path.join(at, "runs", "1700000000000-aaaaaaaa");
+            mkdirSync(path.join(dir, "cases", "one"), { recursive: true });
+            writeFileSync(path.join(dir, "cases", "one", "fault-1.mp4"), "0123456789");
+            const results: Array<Record<string, unknown>> = [
+                { id: "one", verdict: "bug", seen: "Two.", findings: [finding("low"), finding("high")], shots: [] },
+                { id: "two", verdict: "bug", seen: "Small.", findings: [finding("low")], shots: [] },
+            ];
+            writeFileSync(path.join(dir, "run.json"), JSON.stringify({ id: "1700000000000-aaaaaaaa", kind: "test", gameId: "fake-runner", gameName: "Fake", status: "done", startedAt: 1, episodes: [], settings: {}, edge: { gameId: "fake-runner", results, untried: [] } }));
+            return config;
+        });
+        try {
+            const faults: () => Promise<number[]> = async (): Promise<number[]> => {
+                const runs: Array<{ edge: { results: Array<{ findings: unknown[] }> } }> = (await call(port, "GET", "/api/runs")).body.runs as never;
+                return runs[0].edge.results.map((r: { findings: unknown[] }): number => r.findings.length);
+            };
+            expect((await call(port, "GET", "/api/settings")).body).toEqual({ tests: { lowFaults: false } });
+            expect(await faults()).toEqual([1, 0]);
+            expect((await call(port, "POST", "/api/settings", { tests: { lowFaults: "yes" } })).status).toBe(400);
+            expect((await call(port, "POST", "/api/settings", { tests: { lowFaults: true } })).body).toEqual({ tests: { lowFaults: true } });
+            expect(await faults()).toEqual([2, 1]);
+            expect(JSON.parse(readFileSync(path.join(root, "settings.json"), "utf-8"))).toMatchObject({ tests: { lowFaults: true } });
+            // A fault's video, a part of it as a player asks for one.
+            const answer: string = await rawRequest(port, `GET /api/runs/1700000000000-aaaaaaaa/files/cases/one/fault-1.mp4 HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nRange: bytes=2-4\r\nConnection: close\r\n\r\n`);
+            expect(answer).toContain("206");
+            expect(answer).toContain("content-type: video/mp4");
+            expect(answer.endsWith("234")).toBe(true);
+        } finally {
+            await ui.close();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it("asks the Claude Code CLI which models its aliases stand for, when asked to, and names them as they are read", async (): Promise<void> => {
         const tools: string = mkdtempSync(path.join(tmpdir(), "ibgamer-ui-aliases-"));
         // A stand-in CLI that says the model an alias stands for at its start, as the real one does.

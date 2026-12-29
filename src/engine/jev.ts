@@ -1,5 +1,5 @@
 import { Question, SystemOneClient, SystemOneResponse } from "./systemone";
-import { DecisionEngine, EngineHealth, EngineKind } from "./types";
+import { DecisionEngine, EngineHealth, EngineImage, EngineKind } from "./types";
 
 export const JEV_URL: string = "https://api.typesafe.ai/v1/systemone";
 export const DEFAULT_JEV_MODEL: string = "jev-latest";
@@ -14,6 +14,7 @@ export interface JevEngineOptions {
 export class JevEngine implements DecisionEngine {
     readonly kind: EngineKind = EngineKind.JEV;
     readonly label: string;
+    readonly seesImages: boolean = true;
     private readonly client: SystemOneClient;
     private readonly hasKey: boolean;
 
@@ -30,8 +31,8 @@ export class JevEngine implements DecisionEngine {
         });
     }
 
-    ask(state: unknown, questions: Record<string, Question>): Promise<SystemOneResponse> {
-        return this.client.ask(state, questions);
+    ask(state: unknown, questions: Record<string, Question>, images?: EngineImage[]): Promise<SystemOneResponse> {
+        return this.client.ask(state, questions, images);
     }
 
     warmUp(): void {

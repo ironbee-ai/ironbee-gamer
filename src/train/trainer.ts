@@ -16,6 +16,8 @@
  * longer games feeds what is new back in.
  */
 
+import { ScoreReaderWriter, WrittenScore } from "../reader/score-reader";
+import { androidPackageOf } from "../devtools/protocol";
 import { GameBrowser } from "../devtools/client";
 import { StepRequest, StepResult } from "../devtools/protocol";
 import { DecisionEngine, DecisionEngineError } from "../engine";
@@ -56,7 +58,11 @@ export function playsUnseenWell(candidateMean: number, bestMean: number): boolea
 }
 /** Raw frames kept before a failure: enough to see the approach, few enough to replay in seconds. */
 const WINDOW_FRAMES: number = 70;
-/** Candidates in a row that did not beat the best before training stops. */
+/**
+ * Candidates in a row that did not beat the best before training stops — unless the person training wrote notes: what
+ * they ask for often takes more than two tries to score higher (2026-10-13: a candidate 128 short of the best was
+ * the last one tried of seven asked for), so every iteration asked for is tried.
+ */
 const MAX_REJECTED_IN_A_ROW: number = 2;
 /** A new game first runs on its own (no input, finely sampled): what moves by itself, before blind input can end it. */
 const SETUP_WATCH_SAMPLES: number = 8;
@@ -393,7 +399,17 @@ export class Trainer {
             throw new TrainerError("live training plays as the game is played live: realtime, neither simulated nor in plans");
         }
         const { library } = this.deps;
-        const game: GameDefinition = library.game(options.gameId);
+        let game: GameDefinition = library.game(options.gameId);
+        if (androidPackageOf(game.url) !== undefined && !game.score.expression) {
+            // An Android game whose score the extractor would count: its score is read off its screen instead, by a reader
+            // the trainer writes once and no tuning touches (src/reader/score-reader.ts).
+            options.hooks?.onPhase?.("writing the score reader: the score as the game shows it");
+            const written: WrittenScore = await new ScoreReaderWriter({
+                openBrowser: this.deps.openBrowser,
+                ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => this.ask(prompt, dir, signal),
+            }).write({ game, workDir: path.join(options.workDir, "score-reader"), ...(options.signal ? { signal: options.signal } : {}), onLog: (line: string): void => this.log(options, line) });
+            game = library.saveGame({ ...game, score: { expression: written.expression, ocr: true, label: game.score.label, ...(game.score.max !== undefined ? { max: game.score.max } : {}) } });
+        }
         const seeds: number[] = options.seeds ?? game.trainSeeds ?? DEFAULT_TRAIN_SEEDS;
         const gameSeconds: number = options.gameSeconds ?? game.budgets.trainSeconds ?? game.budgets.gameSeconds;
         mkdirSync(options.workDir, { recursive: true });
@@ -481,6 +497,8 @@ export class Trainer {
         const history: TrainResult["history"] = [{ version: best.version, mean: bestEval.result.mean, note: "starting point" }];
         let latest: { profile: Profile; evaluation: Evaluation; why: string } | undefined;
         let rejectedInARow: number = 0;
+        /** Whether this many candidates in a row kept nothing ends the training: never with the person's notes. */
+        const enough: (rejected: number) => boolean = (rejected: number): boolean => !options.note?.trim() && rejected >= MAX_REJECTED_IN_A_ROW;
         let stopped: boolean = false;
         /** The tuner's last attempt was cut off at its time limit (minutes): its next one is told so, and to decide sooner. */
         let ranOutOfTime: number | undefined;
@@ -522,7 +540,7 @@ export class Trainer {
                             ? `the tuner ran out of time: cut off at its ${err.minutes}-minute limit before its reply was finished — nothing of that attempt was kept`
                             : `${err instanceof DecisionEngineError ? "playing failed" : "tuner failed"}: ${err instanceof Error ? err.message.slice(0, 150) : ""}`,
                 });
-                if (++rejectedInARow >= MAX_REJECTED_IN_A_ROW) {
+                if (enough(++rejectedInARow)) {
                     break;
                 }
                 continue;
@@ -613,7 +631,7 @@ export class Trainer {
                 }
                 this.log(options, `  playing it failed: ${err instanceof Error ? err.message : String(err)}`);
                 history.push({ mean: null, note: `crashed: ${err instanceof Error ? err.message.slice(0, 150) : ""}` });
-                if (++rejectedInARow >= MAX_REJECTED_IN_A_ROW) {
+                if (enough(++rejectedInARow)) {
                     break;
                 }
                 continue;
@@ -665,7 +683,7 @@ export class Trainer {
                     this.log(options, `  => not kept: ${evaluation.result.mean.toFixed(1)} does not beat ${bestEval.result.mean.toFixed(1)}`);
                 }
                 latest = { profile: candidate, evaluation, why: refusal?.why ?? `it did not beat the best (${bestEval.result.mean.toFixed(1)})` };
-                if (++rejectedInARow >= MAX_REJECTED_IN_A_ROW) {
+                if (enough(++rejectedInARow)) {
                     this.log(options, `  ${MAX_REJECTED_IN_A_ROW} versions in a row did not beat v${best.version}: training stops here`);
                     break;
                 }

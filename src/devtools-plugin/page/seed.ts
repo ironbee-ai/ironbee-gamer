@@ -24,6 +24,8 @@ export function seedRandom(seed: number): void {
     // Engine adapters sow their engine's own RNG from Math.random when they see this (page/phaser.ts).
     const W: any = window as any;
     (W.__ibgamer = W.__ibgamer || {}).seeded = true;
+    // The seed itself, for a start step that differs by it (`typeFrom`: each seed another level).
+    W.__ibgamer.seed = seed;
     /** The seed's n-th splitmix32 output: where the n-th stream starts (1: Math.random's, 2: crypto's). */
     const scrambled: (n: number) => number = (n: number): number => {
         let z: number = ((Math.abs(Math.floor(seed)) >>> 0) + Math.imul(0x9e3779b9, n)) | 0;

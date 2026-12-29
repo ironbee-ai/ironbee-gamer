@@ -115,7 +115,7 @@ it can play. With every engine greyed out, Play is disabled, its title saying wh
 empty engine (the UI's, when it had none to offer) is refused (400) as none being ready, one naming an
 unknown engine with the kinds there are, and one without `engine` plays the server's default
 (`IBGAMER_ENGINE`). Train (and the setup checklist) trains for the engine wanted — picked
-in the Engine list, else the game's own (its `preferredConfig`'s, else its `preferredEngine`) —, never for a fallback
+among the players, else the game's own (its `preferredConfig`'s, else its `preferredEngine`) —, never for a fallback
 the select shows, else for the server's default; while the select shows another, Train's title and the checklist name
 it. Train acts on the Clock chosen too (docs/claude-md/improve.md). Enter in a field of the play form is Play, but in Train
 iterations — Train's field — it is Train (nothing while Train is disabled, as a disabled Play takes no
@@ -138,6 +138,37 @@ refuses such a distillation before a run begins — a 400 naming what is missing
 distillation in another process holds Laya's port —, and `ibgamer laya distill` before its daemon starts
 (Laya's Python first, then the trainer). A distillation stopped is recorded as stopped, as a play or a
 training is, not as failed.
+
+An Android game is added from its APK — the wizard's first step takes one beside the URL (its start step is skipped:
+Train finds the way in), or `ibgamer device add <apk> --goal "…"`: docs/claude-md/android.md.
+
+## The way in (src/reader/start-finder.ts)
+
+A game the person adds may open on a title, a "New game", an episode and a skill to pick, a name to type, a loading screen
+— and the start the wizard takes (by itself, one key, one click) stops on the first of them: every game of a training is
+then played on a menu, and the version learns the menu (2026-10-09: a shooter's first profile was set up on its
+episode choice). So **Train finds the way in first** for a game of the user library alone (`sourceOf` USER; a built-in game's
+start was set up and measured there) whose `startFound` is not set (`Improver.wayIn`, before the check), and
+`ibgamer start <game>` does it by hand:
+
+- the game is opened as it is played (its perception, its custom script, the clock frozen, its boot; a training seed) and
+  its own `start` run — a start that reaches play is kept as it is;
+- a step at a time, the trainer is shown a screenshot (Read in its work directory), the page's visible text, the elements a
+  click can aim at (buttons, links, fields, a canvas — each with a selector that finds it again), the click target's box,
+  what has the focus and the game's own reading (its perception read, inside the look's page expression), and replies
+  `{screen, playing, step}`: one input — keys, a click on the game, a `clickOn` a listed element, `type` text, a wait — and
+  its game time (a second when it names none). A step is checked as a start's step is; a reply that is no step is asked
+  again once, a step the page refuses (`clickOn` nothing shown) is told back and not kept; 16 new steps at most;
+- said to be played, the whole start is run again on a fresh load of an unseen seed, back to back as a start runs (no
+  trainer between the steps: a loading screen it waited out while thinking may not be done), and the trainer looks at that
+  screen too. Play there: the steps are the game's `start`, saved with `startFound: true`. Not: it goes on from where that
+  load stands, then checks the next seed (two at most), else the run fails saying so — a start to set by hand.
+
+A version set up from the screens the old start stopped on stays in the library; the log says so.
+
+An Android game is looked at through Android's own views instead of a page (`android.look`: their text, and where a tap
+lands on each, as fractions of the screen) and its trainer is asked for taps, `Back` and waits (`appStepPrompt`):
+docs/claude-md/android.md, "Finding the way in".
 
 ## The page reader (src/reader/page-reader.ts)
 
@@ -166,7 +197,7 @@ viewport? })` — in the UI "Let the trainer read the game's code" (`POST /api/r
   with (`PROBE_BOOT_MS`; in play the wizard's loading step follows it, so the start comes no sooner
   there), the proposed start sent as the player sends a start (`inputSteps`: a
   `holdFrom` step's keys let go by the next step, or after the last) — its clicks on what the added
-  game's will land on, by the wizard's rule (`clickTargetFor`, the twin of app.js's `clickTargetOf`:
+  game's will land on, by the wizard's rule (`clickTargetFor`, the twin of `targetOf` in ui/src/lib/new-game.ts:
   the largest canvas, else the body) —, then 6 steps
   of 500 ms — each reading a plain JSON object, no throw, under 20,000 characters, and each score
   reading `{ over: <boolean>, score: <number> }` (a bare number or null reads 0, never over); one
@@ -181,7 +212,7 @@ game-instance helper stays installed), `three` on a Three.js page (its scene hel
 `custom` — and, when given, the score expression and the start. On a Three.js page the look installs the
 Three.js adapter with the probe and keeps its dump as `three-scene.json` for the trainer, whose prompt names
 the helpers: `window.__ibgamer.three.scene()`, `.camera()`, `.renderer()`, `.dump()` — the game's objects
-(their names, `userData`) where its code keeps them in a module, as Midtown Madness 2's 1 MB bundle does (an
+(their names, `userData`) where its code keeps them in a module, as a game with a 1 MB bundle does (an
 "engine" the reader does not copy, and no global).
 
 ## WebGL without a reader: the PixiJS adapter (src/devtools-plugin/page/pixi.ts)
@@ -252,7 +283,7 @@ its lights, a tyre and its rim) are one entry, `parts` how many. `hud` is the pa
 largest scene announced (or a page global holds), world positions only. `scene()`, `camera()`, `renderer()` hand them
 to a reader written for one game.
 
-Checked live (2026-10-06) on Midtown Madness 2 (gorjan.rocks, Three.js r168 bundled, a 1 MB module): on the menu its
+Checked live (2026-10-06) on a driving game (Three.js r168 bundled, a 1 MB module): on the menu its
 car preview (`BODY_H`, `wheel_FL`…) and the menu's texts; in a race, on the frozen clock, the city (~2,550 drawn
 meshes), the player's car right in front of the camera (`BODY_H`, `vpbulletgreen_sd.png`), traffic and a police car
 (`vpcop_ca_sdlft.png`), pedestrians (`SkinnedMesh`) and the speedometer (`speed-number`): ArrowUp took it to 45 and

@@ -7,3 +7,4 @@ coverage/
 __pycache__/
 .DS_Store
 research/
+tests/fixtures/android/build/

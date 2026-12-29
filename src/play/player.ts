@@ -19,9 +19,10 @@
  * marked for the engine as ignored by the game.
  */
 
+import { randomUUID } from "crypto";
 import { GameBrowser } from "../devtools/client";
-import { OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
-import { ChoiceAnswer, DecisionEngine, InvalidAnswerError, Question, validateChoice } from "../engine";
+import { androidPackageOf, OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
+import { ChoiceAnswer, DecisionEngine, EngineImage, InvalidAnswerError, Question, validateChoice } from "../engine";
 import { liveFloorMs, pausedTickMs } from "../game/configs";
 import { openRequest, perceivedKinds } from "../game/open";
 import { DecideOn, GameAction, GameDefinition, PlanConfig, Profile } from "../game/types";
@@ -260,6 +261,14 @@ function median(values: number[]): number | undefined {
     }
     const sorted: number[] = [...values].sort((a: number, b: number): number => a - b);
     return sorted[sorted.length >> 1];
+}
+
+/**
+ * An Android game's score expression that says no `over` (it reads the score off the screen, not the end): the state's
+ * own says it. A page's expression is the reading as it is.
+ */
+function overOf(game: GameDefinition, reading: ScoreReading, state: unknown): ScoreReading {
+    return reading.over === undefined && androidPackageOf(game.url) !== undefined ? { ...reading, over: Boolean((state as { over?: unknown } | null)?.over) } : reading;
 }
 
 /** One decision's question, as the decision log records its parts. */
@@ -514,7 +523,7 @@ export class Player {
                 scoreErrors++;
             }
             const reading: ScoreReading = game.score.expression
-                ? (result.score ?? {})
+                ? overOf(game, result.score ?? {}, state)
                 : { over: Boolean((state as { over?: unknown })?.over), score: numberOr((state as { score?: unknown })?.score, 0) };
             return { raw: result.raw, reading, state, signature: stateSignature(state) };
         };
@@ -686,6 +695,7 @@ export class Player {
                     hold: action.keys ?? [],
                     ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                     ...(action.click ? { click: action.click } : {}),
+                    ...(action.swipe ? { swipe: action.swipe } : {}),
                     advanceMs: 0,
                     observe: false,
                 });
@@ -944,6 +954,8 @@ export class Player {
                         hold: action.keys ?? [],
                         ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                         ...(action.click && answer ? { click: action.click } : {}),
+                        // A swipe as a click: only when just decided.
+                        ...(action.swipe && answer ? { swipe: action.swipe } : {}),
                     };
                     pointerHeld = !!action.pointer;
                 }
@@ -1068,6 +1080,12 @@ export class Player {
         return choices;
     }
 
+    /** The screen as a picture for the engine, under a ref no text holds; none when the browser has no picture of it. */
+    private async screenPicture(width: number): Promise<EngineImage | undefined> {
+        const png: Buffer | undefined = await this.browser.screenImage?.(width).catch((): undefined => undefined);
+        return png ? { ref: `ibgamer-screen-${randomUUID()}`, png } : undefined;
+    }
+
     /** One decision: the state and the actions (an ignored one marked), the goal and the rules. */
     async decide(
         game: GameDefinition,
@@ -1079,9 +1097,20 @@ export class Player {
         const question: DecisionQuestion = decisionQuestion(game, profile, fruitless);
         const { criteria, instructions } = question.action;
         const ids: string[] = profile.actions.map((a: GameAction): string => a.id);
+        // The screen beside the state, for an engine that takes pictures and a profile that shows it.
+        const picture: EngineImage | undefined = profile.screen && this.engine.seesImages ? await this.screenPicture(profile.screen.width) : undefined;
+        const asked: Record<string, unknown> = picture ? { game: state, screen: picture.ref } : { game: state };
+        const shown: DecisionQuestion = picture
+            ? {
+                action: {
+                    ...question.action,
+                    instructions: { ...question.action.instructions, instructions: `${question.action.instructions.instructions}\n\`screen\` is the game's screen as the player sees it now.` },
+                },
+            }
+            : question;
         for (let attempt: number = 0; ; attempt++) {
             const started: number = Date.now();
-            const response: { answers: Record<string, unknown> } = await this.engine.ask({ game: state }, question);
+            const response: { answers: Record<string, unknown> } = await this.engine.ask(asked, shown, picture ? [picture] : undefined);
             try {
                 const answer: ChoiceAnswer = validateChoice(response.answers?.action, ids);
                 onDecision?.({ state, criteria, instructions, ...answer, ms: Date.now() - started });

@@ -1,6 +1,6 @@
 /**
  * The trainer's LLM: which coding-agent CLI it is — the Claude Code CLI (claude.ts) or the Codex CLI (codex.ts) —
- * and which of its models. One choice for the whole app, not a game's: made in the UI (the Trainer pill), kept in
+ * and which of its models. One choice for the whole app, not a game's: made in the UI (its Settings page), kept in
  * `<home>/settings.json`, or given by the environment (`IBGAMER_TRAINER_PROVIDER`, `IBGAMER_TRAINER_MODEL`), which
  * wins and locks the UI's.
  */
@@ -188,7 +188,7 @@ export function readTrainerModelsSeen(home: string): TrainerModelsSeen {
 
 /**
  * Notes the model a call was answered by, for the alias it was asked with — `opus` is whichever Opus is the latest, and
- * the UI shows which one that was (the Trainer pill, its dialog). Written only when it is news: a training asks many times.
+ * the UI shows which one that was (its Settings page). Written only when it is news: a training asks many times.
  */
 export function noteTrainerModel(home: string, provider: TrainerProvider, alias: string, model: string): void {
     if (!MODEL_ID.test(alias) || !SEEN_MODEL.test(model) || model === alias) {

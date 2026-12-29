@@ -1,7 +1,7 @@
 import { EpisodeResult } from "../../../src/play/player";
-import { RunStore, summarizeEpisode } from "../../../src/run/runs";
+import { RunRecord, RunStore, summarizeEpisode } from "../../../src/run/runs";
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -65,5 +65,20 @@ describe("a run's files", (): void => {
             expect(store.file("run-000001", refused)).toBeUndefined();
         }
         expect(store.file("../run-000001", "video.webm")).toBeUndefined();
+    });
+
+    it("gives a record again as its file has it once another process wrote it, and the same one while none did", (): void => {
+        const store: RunStore = new RunStore(root);
+        const record: RunRecord = { id: "1700000000000-aaaaaaaa", phase: "as tested" } as RunRecord;
+        store.save(record);
+        expect(store.fresh(record)).toBe(record);
+        const file: string = path.join(root, record.id, "run.json");
+        writeFileSync(file, JSON.stringify({ ...record, phase: "filmed" }));
+        utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+        const again: RunRecord = store.fresh(record);
+        expect(again.phase).toBe("filmed");
+        expect(store.fresh(again)).toBe(again);
+        rmSync(path.join(root, record.id), { recursive: true });
+        expect(store.fresh(again)).toBe(again);
     });
 });

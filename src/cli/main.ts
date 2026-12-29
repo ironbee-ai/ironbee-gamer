@@ -10,11 +10,19 @@
 import { GamerConfig, layaVenvPython, loadConfig, loadDotEnv } from "../config/config";
 import { DevtoolsClient, GameBrowser } from "../devtools/client";
 import { DaemonHandle, ensureDaemon, freePort } from "../devtools/daemon";
-import { Adapter, ProbeResult } from "../devtools/protocol";
+import { AndroidGame } from "../device/android-game";
+import { ApkInfo, readApk, runsOn } from "../device/apk";
+import { avdHome, ensureGameAvd, GAME_AVD, hostAbi, MadeAvd, pickImage, SystemImage, systemImages } from "../device/avd";
+import { bootEmulator, RunningEmulator, runningEmulators, stopEmulator } from "../device/emulator";
+import { DeviceHost } from "../device/host";
+import { AndroidSdk, findSdk, requireSdk } from "../device/sdk";
+import { GameRouter } from "../device/router";
+import { ScoreReaderWriter, WrittenScore } from "../reader/score-reader";
+import { Adapter, androidPackageOf, ProbeResult } from "../devtools/protocol";
 import { createEngine, DecisionEngine, EngineHealth, EngineKind } from "../engine";
 import { LIVE_LATENCY, liveFloorMs, offeredConfig, pausedTickMs, playConfigs } from "../game/configs";
-import { GameDefinition, PlanConfig, PlayConfig, Profile, ProfileResults } from "../game/types";
-import { MAX_EPISODES } from "../game/validate";
+import { GameDefinition, Perception, PlanConfig, PlayConfig, Profile, ProfileResults } from "../game/types";
+import { MAX_EPISODES, validateGame } from "../game/validate";
 import { fetchIndex, hfSource } from "../hf-library/client";
 import { localState, PullPhase, PullProgress, pullGame } from "../hf-library/pull";
 import { pushGames } from "../hf-library/push";
@@ -26,19 +34,27 @@ import { DecisionRecord, EpisodeResult, Pace, PlayResult, TickEvent } from "../p
 import { Distiller, DistillOptions, DistillResult, TeacherKind } from "../distill/distiller";
 import { RulesTeacher } from "../distill/teacher";
 import { askTrainer, trainerHealth } from "../train/trainer-cli";
+import { FindStartOptions, FoundStart, StartFinder } from "../reader/start-finder";
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
 import { checkpointFor, checkpointProfileVersion, checkpointsToServe, currentCheckpoints, LayaServers, LayaSetup } from "../distill/laya-play";
 import { checkLayaPython, LayaCheckpoint, layaCheckpoints, layaPortLockFile, layaScriptsDir, LayaServerHandle, refuseHeldLayaPort, startLayaServer } from "../distill/laya-runtime";
+import { EdgeTester } from "../edge/edge-tester";
+import { MAX_CASE_SECONDS, MAX_CASES } from "../edge/prompts";
+import { REPORT_FILE, VERDICT_WORDS } from "../edge/report";
+import { readTestSettings } from "../config/settings";
+import { EdgeReport, EdgeResult, EdgeVerdict } from "../edge/types";
 import { DecisionLog } from "../run/decision-log";
 import { checkReplay, CheckResult } from "../run/check";
 import { measureVersion } from "../run/measure";
 import { customScriptOf, playGame } from "../run/play";
+import { RunKind, RunRecord, RunStatus, RunStore } from "../run/runs";
 import { startUiServer, UiServerHandle } from "../server/ui-server";
 import { trainFor, TrainForResult } from "../train/train-for";
 import { Decider, Trainer, TrainOptions, TrainResult } from "../train/trainer";
 
 import { ChildProcess, spawn } from "child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
+import { randomUUID } from "crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path from "path";
 
@@ -145,6 +161,17 @@ function printEpisode(e: EpisodeResult): void {
     );
 }
 
+/** The emulators a command plays Android games on: booted on first use and left running for the next (`ibgamer device stop`). */
+let deviceHost: DeviceHost | undefined;
+
+/** A game session: an Android game played on an emulator, any other in the daemon's browser. */
+function gameBrowser(baseUrl: string, lib: Library): GameBrowser {
+    return new GameRouter(new DevtoolsClient({ baseUrl }), (): GameBrowser => {
+        deviceHost ??= new DeviceHost();
+        return new AndroidGame(deviceHost, (gameId: string, apk: string): string | undefined => lib.file(gameId, apk));
+    });
+}
+
 const program: Command = new Command();
 program.name("ibgamer").description("Plays browser games live with a fast decision engine; an LLM trains each game's profile.");
 
@@ -224,7 +251,7 @@ program
             // refusal before the first game (no profile, an engine not ready) too — a Laya server left on its port
             // would refuse the next play of another checkpoint.
             let daemon: DaemonHandle | undefined;
-            let browser: DevtoolsClient | undefined;
+            let browser: GameBrowser | undefined;
             try {
                 const laya: LayaSetup | undefined = layaServers ? await layaServers.engineFor(gameId, version) : undefined;
                 const profile: Profile | undefined = lib.profile(gameId, version ?? laya?.profileVersion);
@@ -238,7 +265,7 @@ program
                 const engine: DecisionEngine = laya?.engine ?? (kind === EngineKind.RULES ? new RulesTeacher(profile) : createEngine({ ...config.engine, kind }));
                 await requireEngine(engine);
                 daemon = await startDaemon(config, opts.headed);
-                browser = new DevtoolsClient({ baseUrl: daemon.baseUrl });
+                browser = gameBrowser(daemon.baseUrl, lib);
                 const abort: AbortController = new AbortController();
                 process.once("SIGINT", (): void => abort.abort());
                 // Another tick than the one the version is played at (--tick) is tried, not the version played: its rows are
@@ -355,7 +382,7 @@ async function trainUnchecked(config: GamerConfig, lib: Library, game: GameDefin
     }
     const workDir: string = opts.work ? path.resolve(opts.work) : mkdtempSync(path.join(tmpdir(), `ibgamer-train-${game.id}-`));
     const daemon: DaemonHandle = await startDaemon(config, opts.headed);
-    const browsers: DevtoolsClient[] = [];
+    const browsers: GameBrowser[] = [];
     const abort: AbortController = new AbortController();
     process.once("SIGINT", (): void => abort.abort());
     const realtime: boolean = forRealTime || opts.realtime === true;
@@ -364,7 +391,7 @@ async function trainUnchecked(config: GamerConfig, lib: Library, game: GameDefin
     );
     try {
         const openBrowser: () => GameBrowser = (): GameBrowser => {
-            const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: daemon.baseUrl });
+            const browser: GameBrowser = gameBrowser(daemon.baseUrl, lib);
             browsers.push(browser);
             return browser;
         };
@@ -422,7 +449,7 @@ async function trainUnchecked(config: GamerConfig, lib: Library, game: GameDefin
             console.log(`Laya: ${result.untaught}`);
         }
     } finally {
-        await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+        await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
         await daemon.stop();
     }
 }
@@ -451,9 +478,9 @@ async function trainChecked(config: GamerConfig, lib: Library, game: GameDefinit
     }
     const layaServers: LayaServers | undefined = kind === EngineKind.LAYA ? new LayaServers(lib, config.layaRuntime.python, config.layaRuntime.port) : undefined;
     const daemon: DaemonHandle = await startDaemon(config, opts.headed);
-    const browsers: DevtoolsClient[] = [];
+    const browsers: GameBrowser[] = [];
     const openBrowser: () => GameBrowser = (): GameBrowser => {
-        const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: daemon.baseUrl });
+        const browser: GameBrowser = gameBrowser(daemon.baseUrl, lib);
         browsers.push(browser);
         return browser;
     };
@@ -539,6 +566,8 @@ async function trainChecked(config: GamerConfig, lib: Library, game: GameDefinit
                     openBrowser,
                     python: config.layaRuntime.python,
                 }).distill(o),
+            findStart: (o: FindStartOptions): Promise<FoundStart> =>
+                new StartFinder({ openBrowser, ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal) }).find(o),
             distillDefaults: distillBase(config, game, undefined),
         }).improve({
             gameId: game.id,
@@ -559,7 +588,7 @@ async function trainChecked(config: GamerConfig, lib: Library, game: GameDefinit
         });
         console.log(`${result.outcome}${result.done.length ? `:\n  ${result.done.join("\n  ")}` : ""}`);
     } finally {
-        await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+        await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
         await daemon.stop();
         await layaServers?.stop();
     }
@@ -664,7 +693,7 @@ program
         try {
             const customScript: string | undefined = customScriptOf(lib, { game });
             const before: ProfileResults | undefined = profile.results;
-            const results: ProfileResults = await measureVersion((): GameBrowser => new DevtoolsClient({ baseUrl: daemon.baseUrl }), game, profile, customScript ? { customScript } : {});
+            const results: ProfileResults = await measureVersion((): GameBrowser => gameBrowser(daemon.baseUrl, lib), game, profile, customScript ? { customScript } : {});
             lib.saveResults(gameId, profile.version, results);
             const part: (label: string, m: { mean: number; scores: number[] } | undefined) => string = (label: string, m: { mean: number; scores: number[] } | undefined): string =>
                 m ? `, ${label} ${m.mean} [${m.scores.join(", ")}]` : "";
@@ -696,7 +725,7 @@ program
         const daemon: DaemonHandle = await startDaemon(config, opts.headed);
         try {
             const customScript: string | undefined = customScriptOf(lib, { game });
-            const result: CheckResult = await checkReplay((): GameBrowser => new DevtoolsClient({ baseUrl: daemon.baseUrl }), game, profile, {
+            const result: CheckResult = await checkReplay((): GameBrowser => gameBrowser(daemon.baseUrl, lib), game, profile, {
                 seed: opts.seed,
                 gameSeconds: opts.seconds,
                 ...(opts.parallel ? { parallel: true } : {}),
@@ -711,6 +740,180 @@ program
                 console.log(`${how}: the same for all ${result.frames} frames`);
             }
             console.log(`  ends: ${result.ends[0]} | ${result.ends[1]}`);
+        } finally {
+            await daemon.stop();
+        }
+    });
+
+program
+    .command("test")
+    .description("Test a game as an expert tester: the trainer works out its edge cases from its rules, its code and its pictures, each is tried in the game, and what happened and what was drawn are judged — with a report and pictures")
+    .argument("<game>", "game id")
+    .option("--cases <n>", `edge cases to try (default: as many as the trainer finds the game has, ${MAX_CASES} at most)`, int("cases", 1, MAX_CASES))
+    .option("--seconds <n>", "the longest a case may take, game time (default: the game's own, 120 at most)", int("seconds", 1, MAX_CASE_SECONDS))
+    .option("--seed <n>", "the seed the cases are tried on, where a case names none", int("seed", 0, 2_147_483_646))
+    .option("--profile-version <n>", "the version whose rules bring the game to where a case begins", int("version", 1, 1_000_000))
+    .option("--note <text>", "optional: what to look at first, in your words", noteText)
+    .option("--low-faults", "report small faults too (default: as set in the UI, off until it is turned on there)")
+    .option("--headed", "show the browser window")
+    .action(async (gameId: string, opts: { lowFaults?: boolean; cases?: number; seconds?: number; seed?: number; profileVersion?: number; note?: string; headed?: boolean }): Promise<void> => {
+        const config: GamerConfig = loadConfig();
+        const lib: Library = library(config);
+        const game: GameDefinition = lib.game(gameId);
+        const profile: Profile | undefined = lib.profile(gameId, opts.profileVersion);
+        if (opts.profileVersion !== undefined && !profile) {
+            throw new Error(`${game.name} has no profile v${opts.profileVersion}`);
+        }
+        const trainer: { ok: boolean; detail: string } = trainerHealth(config.trainer);
+        if (!trainer.ok) {
+            throw new Error(`the trainer works out the edge cases and judges them: ${trainer.detail}`);
+        }
+        // Kept as the UI keeps its runs: it lists this one too, with its pictures.
+        const store: RunStore = new RunStore(config.runsDir);
+        const record: RunRecord = {
+            id: `${Date.now()}-${randomUUID().slice(0, 8)}`,
+            kind: RunKind.TEST,
+            gameId: game.id,
+            gameName: game.name,
+            ...(profile ? { version: profile.version } : {}),
+            engine: profile?.teacher ? "the tester, the rules playing between" : "the tester",
+            status: RunStatus.RUNNING,
+            phase: "starting",
+            startedAt: Date.now(),
+            settings: { episodes: opts.cases ?? 0, gameSeconds: opts.seconds ?? Math.min(120, game.budgets.gameSeconds), ...(opts.note ? { note: opts.note } : {}) },
+            episodes: [],
+            log: [],
+        };
+        const workDir: string = store.runDir(record.id);
+        const abort: AbortController = new AbortController();
+        const stop: () => void = (): void => abort.abort();
+        process.once("SIGINT", stop);
+        const daemon: DaemonHandle = await startDaemon(config, opts.headed);
+        try {
+            const customScript: string | undefined = customScriptOf(lib, { game });
+            const report: EdgeReport = await new EdgeTester({
+                openBrowser: (): GameBrowser => gameBrowser(daemon.baseUrl, lib),
+                ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal),
+            }).test({
+                game,
+                ...(profile ? { profile } : {}),
+                ...(customScript ? { customScript } : {}),
+                workDir,
+                ...(opts.cases !== undefined ? { cases: opts.cases } : {}),
+                maxSeconds: record.settings.gameSeconds,
+                low: opts.lowFaults ?? readTestSettings(config.home).lowFaults,
+                ...(opts.seed !== undefined ? { seed: opts.seed } : {}),
+                ...(opts.note ? { note: opts.note } : {}),
+                signal: abort.signal,
+                onPhase: (text: string): void => console.log(`— ${text}`),
+                onLog: (line: string): void => {
+                    record.log?.push(line);
+                    console.log(line);
+                },
+                onReport: (edge: EdgeReport): void => {
+                    record.edge = edge;
+                    store.save(record);
+                },
+            });
+            record.status = report.stopped ? RunStatus.STOPPED : RunStatus.DONE;
+            record.phase = report.stopped ? "stopped" : "done";
+            const counts: string = Object.values(EdgeVerdict)
+                .map((v: EdgeVerdict): [EdgeVerdict, number] => [v, report.results.filter((r: EdgeResult): boolean => r.verdict === v).length])
+                .filter(([, n]: [EdgeVerdict, number]): boolean => n > 0)
+                .map(([v, n]: [EdgeVerdict, number]): string => `${n} ${VERDICT_WORDS[v]}`)
+                .join(", ");
+            console.log(`${game.name}: ${counts || "nothing tried"}${report.stopped ? " (stopped)" : ""}. Report: ${path.join(workDir, REPORT_FILE)}`);
+        } catch (err: unknown) {
+            record.status = RunStatus.FAILED;
+            record.phase = "failed";
+            record.error = err instanceof Error ? err.message : String(err);
+            throw err;
+        } finally {
+            process.removeListener("SIGINT", stop);
+            record.endedAt = Date.now();
+            store.save(record);
+            await daemon.stop();
+        }
+    });
+
+program
+    .command("film-faults")
+    .description("Make the videos of the faults a kept test found: each case with one is played again as it was and filmed; nothing is judged again")
+    .argument("<run>", "the test's run id (its folder's name)")
+    .option("--low-faults", "small faults too (default: as set in the UI, off until it is turned on there)")
+    .option("--headed", "show the browser window")
+    .action(async (runId: string, opts: { lowFaults?: boolean; headed?: boolean }): Promise<void> => {
+        const config: GamerConfig = loadConfig();
+        const lib: Library = library(config);
+        const store: RunStore = new RunStore(config.runsDir);
+        const record: RunRecord | undefined = store.list(Number.MAX_SAFE_INTEGER).find((r: RunRecord): boolean => r.id === runId);
+        if (!record?.edge) {
+            throw new Error(`${runId} is not a test that was kept`);
+        }
+        const game: GameDefinition = lib.game(record.gameId);
+        const profile: Profile | undefined = lib.profile(record.gameId, record.version);
+        const customScript: string | undefined = customScriptOf(lib, { game });
+        const abort: AbortController = new AbortController();
+        const stop: () => void = (): void => abort.abort();
+        process.once("SIGINT", stop);
+        const daemon: DaemonHandle = await startDaemon(config, opts.headed);
+        try {
+            const filmed: number = await new EdgeTester({
+                openBrowser: (): GameBrowser => gameBrowser(daemon.baseUrl, lib),
+                ask: (): Promise<string> => Promise.reject(new Error("no trainer is asked while a fault is filmed")),
+            }).filmReport(
+                {
+                    game,
+                    ...(profile ? { profile } : {}),
+                    ...(customScript ? { customScript } : {}),
+                    workDir: store.runDir(record.id),
+                    low: opts.lowFaults ?? readTestSettings(config.home).lowFaults,
+                    signal: abort.signal,
+                    onPhase: (text: string): void => console.log(`— ${text}`),
+                    onLog: (line: string): void => console.log(line),
+                },
+                record.edge,
+                (): void => store.save(record)
+            );
+            console.log(`${game.name}: ${filmed} video(s). Report: ${path.join(store.runDir(record.id), REPORT_FILE)}`);
+        } finally {
+            process.removeListener("SIGINT", stop);
+            await daemon.stop();
+        }
+    });
+
+program
+    .command("start")
+    .description("Find the way into a game's play: the trainer reads each screen (a title, menus, a name to type, loading) and names the next input, the steps are checked on a fresh load, and the game's start is saved")
+    .argument("<game>", "game id")
+    .option("--work <dir>", "where the screenshots and the trainer's prompts go (default: a temporary folder)")
+    .option("--headed", "show the browser window")
+    .action(async (gameId: string, opts: { work?: string; headed?: boolean }): Promise<void> => {
+        const config: GamerConfig = loadConfig();
+        const lib: Library = library(config);
+        const game: GameDefinition = lib.game(gameId);
+        const trainer: { ok: boolean; detail: string } = trainerHealth(config.trainer);
+        if (!trainer.ok) {
+            throw new Error(`the trainer reads the screens: ${trainer.detail}`);
+        }
+        const workDir: string = path.resolve(opts.work ?? mkdtempSync(path.join(tmpdir(), `ibgamer-start-${gameId}-`)));
+        const daemon: DaemonHandle = await startDaemon(config, opts.headed);
+        try {
+            const customScript: string | undefined = customScriptOf(lib, { game });
+            const found: FoundStart = await new StartFinder({
+                openBrowser: (): GameBrowser => gameBrowser(daemon.baseUrl, lib),
+                ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal),
+            }).find({
+                game,
+                workDir,
+                ...(customScript ? { customScript } : {}),
+                onLog: (line: string): void => console.log(line),
+                onPhase: (text: string): void => console.log(`— ${text}`),
+            });
+            lib.saveGame({ ...game, start: found.start, startFound: true });
+            console.log(
+                `${game.name}: ${found.added ? `${found.added} step(s) added to the start` : "the start already reaches play"} — ${found.screen}; checked on seed ${found.verifiedOn.join(", ")}. Saved. (screens: ${workDir})`
+            );
         } finally {
             await daemon.stop();
         }
@@ -789,7 +992,7 @@ layaCommand
                 await requireEngine(engine);
             }
             const daemon: DaemonHandle = await startDaemon(config, false);
-            const browsers: DevtoolsClient[] = [];
+            const browsers: GameBrowser[] = [];
             const abort: AbortController = new AbortController();
             process.once("SIGINT", (): void => abort.abort());
             try {
@@ -799,7 +1002,7 @@ layaCommand
                     ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> =>
                         askTrainer(config.trainer, prompt, dir, signal),
                     openBrowser: (): GameBrowser => {
-                        const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: daemon.baseUrl });
+                        const browser: GameBrowser = gameBrowser(daemon.baseUrl, lib);
                         browsers.push(browser);
                         return browser;
                     },
@@ -832,7 +1035,7 @@ layaCommand
                 // A resumed checkpoint whose record names no teacher gives none: the clause is left out, not left empty.
                 console.log(`checkpoint ${result.checkpoint} (profile v${result.profileVersion}${result.teacher ? `, taught by ${result.teacher}` : ""})`);
             } finally {
-                await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+                await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
                 await daemon.stop();
             }
         }
@@ -893,14 +1096,14 @@ layaCommand
         const abort: AbortController = new AbortController();
         process.once("SIGINT", (): void => abort.abort());
         const daemon: DaemonHandle = await startDaemon(config, false);
-        const browsers: DevtoolsClient[] = [];
+        const browsers: GameBrowser[] = [];
         try {
             const result: DistillResult = await new Distiller({
                 library: lib,
                 python: config.layaRuntime.python,
                 ask: (): Promise<string> => Promise.reject(new Error("evaluation asks no trainer")),
                 openBrowser: (): GameBrowser => {
-                    const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: daemon.baseUrl });
+                    const browser: GameBrowser = gameBrowser(daemon.baseUrl, lib);
                     browsers.push(browser);
                     return browser;
                 },
@@ -938,7 +1141,7 @@ layaCommand
                 );
             }
         } finally {
-            await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+            await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
             await daemon.stop();
         }
     });
@@ -987,6 +1190,140 @@ layaCommand
         };
         process.once("SIGINT", stop);
         process.once("SIGTERM", stop);
+    });
+
+const deviceCommand: Command = program.command("device").description("The Android emulator Android games are played on (android-app://<package>)");
+
+deviceCommand
+    .command("setup")
+    .description(`Makes the game emulator (AVD ${GAME_AVD}: 720×1280, a Google APIs image this machine runs natively) when there is none`)
+    .action((): void => {
+        const made: MadeAvd = ensureGameAvd(requireSdk());
+        console.log(`${made.created ? "made" : "already there:"} ${made.name} (${made.image.target} ${made.image.tag} ${made.image.abi}) at ${made.path}`);
+        if (made.image.tag.includes("playstore")) {
+            console.log("its image has the Play Store: adb cannot run as root on it, so its games play only live (install a Google APIs image to pause them)");
+        }
+    });
+
+deviceCommand
+    .command("start")
+    .description("Boots the game emulator (made first when missing) and leaves it running: the games played next use it")
+    .option("--headless", "no window")
+    .action(async (opts: { headless?: boolean }): Promise<void> => {
+        const sdk: AndroidSdk = requireSdk();
+        const running: RunningEmulator | undefined = runningEmulators().find((e: RunningEmulator): boolean => e.avd === GAME_AVD);
+        if (running) {
+            console.log(`${GAME_AVD} is already running (${running.serial}, gRPC ${running.grpcPort})`);
+            return;
+        }
+        ensureGameAvd(sdk);
+        const started: number = Date.now();
+        const emulator: RunningEmulator = await bootEmulator(sdk, { avd: GAME_AVD, headless: opts.headless === true });
+        console.log(`${GAME_AVD} booted in ${Math.round((Date.now() - started) / 1000)} s (${emulator.serial}, gRPC ${emulator.grpcPort}); ibgamer device stop shuts it down`);
+    });
+
+deviceCommand
+    .command("stop")
+    .description("Shuts the game emulator down")
+    .action(async (): Promise<void> => {
+        const sdk: AndroidSdk = requireSdk();
+        const running: RunningEmulator[] = runningEmulators().filter((e: RunningEmulator): boolean => e.avd === GAME_AVD);
+        for (const emulator of running) {
+            await stopEmulator(sdk, emulator);
+            console.log(`${emulator.serial} shut down`);
+        }
+        if (running.length === 0) {
+            console.log(`${GAME_AVD} is not running`);
+        }
+    });
+
+deviceCommand
+    .command("add")
+    .description("Adds an Android game to the library from its APK: played on the game emulator, read by its screen, scored from its state")
+    .argument("<apk>", "the game's APK (one file: an app split into several APKs is not taken)")
+    .requiredOption("--goal <text>", "how the game is played, in its own words: the controls, the aim, what ends a game")
+    .option("--id <id>", "the game's id in the library (default: from its name)")
+    .option("--name <name>", "the game's name (default: the app's own)")
+    .option("--score-label <text>", "what the score counts", "score")
+    .option("--seconds <n>", "game time of a game", int("seconds", 5, 3_600), 60)
+    .action(async (apk: string, opts: { goal: string; id?: string; name?: string; scoreLabel: string; seconds: number }): Promise<void> => {
+        const sdk: AndroidSdk = requireSdk();
+        const file: string = path.resolve(apk);
+        const info: ApkInfo = await readApk(sdk, file);
+        if (!runsOn(info, hostAbi())) {
+            console.log(`warning: its native code is built for ${info.abis.join(", ")}, not ${hostAbi()} — the game emulator may not run it`);
+        }
+        const name: string = opts.name ?? info.label ?? info.package.split(".").pop() ?? info.package;
+        const id: string = opts.id ?? name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60);
+        const lib: Library = library(loadConfig());
+        if (lib.has(id) || lib.hasUserPart(id)) {
+            throw new Error(`the library has ${id} already (or what a removed game left): --id another, or ibgamer library remove ${id}`);
+        }
+        const apkName: string = `${id}.apk`;
+        const game: GameDefinition = {
+            id,
+            name,
+            url: `android-app://${info.package}`,
+            android: { apk: apkName, ...(info.activity ? { activity: info.activity } : {}) },
+            goal: opts.goal,
+            // A Unity (IL2CPP) game is read by its own objects; any other by its screen.
+            perception: info.unity ? { adapter: Perception.UNITY } : { adapter: Perception.PIXELS, grid: { width: 48 } },
+            bootMs: info.unity ? 6_000 : 3_000,
+            score: { fromState: true, label: opts.scoreLabel },
+            budgets: { gameSeconds: opts.seconds, episodes: 1 },
+            preferredEngine: EngineKind.LAYA,
+        };
+        validateGame(game);
+        lib.writeFile(id, apkName, readFileSync(file));
+        lib.saveGame(game);
+        console.log(
+            `added ${id}: ${game.url}${info.activity ? ` (${info.activity})` : ""}, read by ${info.unity ? "its own objects (Unity)" : "its screen"}; train it with: ibgamer train ${id} --engine laya`
+        );
+    });
+
+deviceCommand
+    .command("score")
+    .description("Writes an Android game's score reader: the trainer reads its screens' text and writes the expression that reads the score as the game shows it")
+    .argument("<game>", "game id")
+    .option("--work <dir>", "where the screens and the trainer's prompts go (default: a temporary folder)")
+    .option("--headed", "show the browser window")
+    .action(async (gameId: string, opts: { work?: string; headed?: boolean }): Promise<void> => {
+        const config: GamerConfig = loadConfig();
+        const lib: Library = library(config);
+        const game: GameDefinition = lib.game(gameId);
+        if (androidPackageOf(game.url) === undefined) {
+            throw new Error(`${gameId} is not an Android game: a page's score is read by a page expression`);
+        }
+        const workDir: string = path.resolve(opts.work ?? mkdtempSync(path.join(tmpdir(), `ibgamer-score-${gameId}-`)));
+        const daemon: DaemonHandle = await startDaemon(config, opts.headed);
+        try {
+            const written: WrittenScore = await new ScoreReaderWriter({
+                openBrowser: (): GameBrowser => gameBrowser(daemon.baseUrl, lib),
+                ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal),
+            }).write({ game, workDir, onLog: (line: string): void => console.log(line) });
+            lib.saveGame({ ...game, score: { expression: written.expression, ocr: true, label: game.score.label, ...(game.score.max !== undefined ? { max: game.score.max } : {}) } });
+            console.log(`${game.name}: score reader saved (screens: ${workDir})`);
+        } finally {
+            await daemon.stop();
+        }
+    });
+
+deviceCommand
+    .command("status")
+    .description("The Android SDK, the game emulator, and the emulators running")
+    .action((): void => {
+        const found: { sdk?: AndroidSdk; missing?: string } = findSdk();
+        if (!found.sdk) {
+            console.log(`Android SDK: ${found.missing}`);
+            return;
+        }
+        console.log(`Android SDK: ${found.sdk.root}`);
+        const image: SystemImage | undefined = pickImage(systemImages(found.sdk));
+        console.log(`system image for ${GAME_AVD}: ${image ? `${image.target} ${image.tag} ${image.abi}` : `none for ${hostAbi()} (install a Google APIs image)`}`);
+        const avds: string = avdHome();
+        console.log(`${GAME_AVD}: ${existsSync(path.join(avds, `${GAME_AVD}.ini`)) ? "made" : "not made yet (ibgamer device setup)"}`);
+        const running: RunningEmulator[] = runningEmulators();
+        console.log(running.length ? running.map((e: RunningEmulator): string => `running: ${e.avd} ${e.serial} (gRPC ${e.grpcPort})`).join("\n") : "no emulator running with a gRPC token");
     });
 
 const lib: Command = program.command("library").description("The game library");

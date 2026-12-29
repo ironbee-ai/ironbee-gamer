@@ -224,9 +224,9 @@ describe("PageReaderWriter", (): void => {
         const page: FakePage = new FakePage();
         const start: unknown[] = [{ holdFrom: "window.game.keys()", advanceMs: 300 }];
         await writer([JSON.stringify({ read: "(() => ({ playing: true }))()", format: "{ playing }", start })], [], page).write({ url: "https://game.test/", workDir });
-        // Looked at and checked with the boot the wizard saves (src/server/ui/app.js writes the same number).
+        // Looked at and checked with the boot the wizard saves (ui/src/lib/new-game.ts writes the same number).
         expect(page.opened.map((o: OpenRequest): number | undefined => o.bootMs)).toEqual([PROBE_BOOT_MS, PROBE_BOOT_MS]);
-        expect(readFileSync(path.join(__dirname, "../../../src/server/ui/app.js"), "utf-8")).toContain(`bootMs: ${PROBE_BOOT_MS},`);
+        expect(readFileSync(path.join(__dirname, "../../../ui/src/lib/new-game.ts"), "utf-8")).toContain(`bootMs: ${PROBE_BOOT_MS},`);
         // As the player sends a start (inputSteps): the keys held from the step are let go before play.
         expect(page.steps.slice(0, 2)).toEqual([
             { holdFrom: "window.game.keys()", advanceMs: 300, observe: false },

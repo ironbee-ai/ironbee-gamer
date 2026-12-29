@@ -4,6 +4,9 @@
  */
 
 import { randomUUID } from "crypto";
+import { mkdtempSync, readFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { gameToolsPluginPath } from "./daemon";
 import { GameTool, OpenRequest, OpenResult, ProbeResult, SpriteCropsResult, StepRequest, StepResult } from "./protocol";
 
@@ -24,6 +27,8 @@ export interface RecordingStopped {
     /** Absolute path of the written video, when a recording was running. */
     filePath?: string;
     parts?: string[];
+    /** When its first frame was taken (epoch ms), where the recorder says so. */
+    startedAt?: number;
 }
 
 /** What a game run needs of the browser: the game tools, a screenshot and the recording. */
@@ -34,6 +39,8 @@ export interface GameBrowser {
     spriteCrops(keys: string[]): Promise<SpriteCropsResult>;
     /** Saves what the screen shows as a PNG in `dir`; returns its path. */
     screenshot(dir: string, name: string): Promise<string | undefined>;
+    /** The screen as a PNG about `width` pixels across, for an engine that takes pictures; undefined when it has none. */
+    screenImage?(width: number): Promise<Buffer | undefined>;
     startRecording(outputDir?: string): Promise<void>;
     stopRecording(): Promise<RecordingStopped>;
     close(): Promise<void>;
@@ -118,6 +125,17 @@ export class DevtoolsClient implements GameBrowser {
         return out.filePath ?? out.screenshotFilePath;
     }
 
+    /** The viewport as a PNG (DevTools' screenshot; its own size — `width` is a hint a page does not need). */
+    async screenImage(): Promise<Buffer | undefined> {
+        const dir: string = mkdtempSync(join(tmpdir(), "ibgamer-screen-"));
+        try {
+            const file: string | undefined = await this.screenshot(dir, "screen");
+            return file ? readFileSync(file) : undefined;
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    }
+
     /** Starts the screencast; while it runs, frames reach the live view. */
     async startRecording(outputDir?: string): Promise<void> {
         await this.call("content_start-recording", {
@@ -127,8 +145,10 @@ export class DevtoolsClient implements GameBrowser {
         });
     }
 
-    stopRecording(): Promise<RecordingStopped> {
-        return this.call<RecordingStopped>("content_stop-recording", {});
+    async stopRecording(): Promise<RecordingStopped> {
+        const out: RecordingStopped & { _artifacts?: Array<{ metadata?: { startedAt?: number } }> } = await this.call("content_stop-recording", {});
+        const startedAt: number | undefined = out._artifacts?.[0]?.metadata?.startedAt;
+        return { ...(out.filePath ? { filePath: out.filePath } : {}), ...(out.parts ? { parts: out.parts } : {}), ...(startedAt !== undefined ? { startedAt } : {}) };
     }
 
     /** Closes this session's browser context. Never throws. */

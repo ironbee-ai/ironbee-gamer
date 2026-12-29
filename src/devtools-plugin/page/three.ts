@@ -37,9 +37,18 @@ export function installThreeAdapter(): void {
     /** Scenes a renderer's recent draws are kept for: the main one, a minimap's, a post-processing quad's. */
     const RECENT_SCENES: number = 8;
     const WRAPPED: string = "__ibgamerWrapped";
+    /**
+     * Draws a renderer or a scene may be behind the newest and still be one the page draws now: a frame draws a few (a
+     * world, a minimap, a post-processing quad). One further behind is stale — a game that made a new renderer after its
+     * title demo leaves the old one, its canvas as large, drawing nothing more.
+     */
+    const STALE_DRAWS: number = 16;
+    type Entry = { camera: any; screenCamera?: any; last: number };
+    type RendererState = { r: any; recent: Map<any, Entry>; last: number };
+    let draws: number = 0;
     let revision: string | undefined;
     const scenes: any[] = [];
-    const renderers: Array<{ r: any; recent: Map<any, { camera: any; screenCamera?: any }> }> = [];
+    const renderers: Array<RendererState> = [];
 
     const addScene: (s: any) => void = (s: any): void => {
         if (!s || scenes.includes(s)) {
@@ -50,10 +59,10 @@ export function installThreeAdapter(): void {
             scenes.shift();
         }
     };
-    const stateOf: (r: any) => { r: any; recent: Map<any, { camera: any; screenCamera?: any }> } = (r: any): { r: any; recent: Map<any, { camera: any; screenCamera?: any }> } => {
-        let s: { r: any; recent: Map<any, { camera: any; screenCamera?: any }> } | undefined = renderers.find((x: { r: any }): boolean => x.r === r);
+    const stateOf: (r: any) => RendererState = (r: any): RendererState => {
+        let s: RendererState | undefined = renderers.find((x: { r: any }): boolean => x.r === r);
         if (!s) {
-            s = { r, recent: new Map() };
+            s = { r, recent: new Map(), last: 0 };
             renderers.push(s);
         }
         return s;
@@ -63,13 +72,16 @@ export function installThreeAdapter(): void {
         if (!scene || typeof scene !== "object") {
             return;
         }
-        const recent: Map<any, { camera: any; screenCamera?: any }> = stateOf(r).recent;
-        let entry: { camera: any; screenCamera?: any } | undefined = recent.get(scene);
+        const state: RendererState = stateOf(r);
+        const recent: Map<any, Entry> = state.recent;
+        state.last = ++draws;
+        let entry: Entry | undefined = recent.get(scene);
         if (entry) {
             recent.delete(scene);
         } else {
-            entry = { camera };
+            entry = { camera, last: draws };
         }
+        entry.last = draws;
         recent.set(scene, entry);
         if (recent.size > RECENT_SCENES) {
             recent.delete(recent.keys().next().value);
@@ -154,9 +166,10 @@ export function installThreeAdapter(): void {
     const largest: (list: any[]) => any = (list: any[]): any => {
         let best: any;
         let bestSize: number = -1;
+        // A tie goes to the later one: a scene made again (a new level, the game after its title demo) is the one drawn.
         for (const s of list) {
             const n: number = size(s);
-            if (n > bestSize) {
+            if (n >= bestSize) {
                 best = s;
                 bestSize = n;
             }
@@ -203,16 +216,16 @@ export function installThreeAdapter(): void {
         if (!scenes.length && !renderers.length) {
             fromGlobals();
         }
-        const drawing: Array<{ r: any; recent: Map<any, { camera: any; screenCamera?: any }> }> = renderers.filter((x: { recent: Map<any, unknown> }): boolean => x.recent.size > 0);
+        // Of the renderers drawing now (none far behind the newest draw), the largest canvas's; of its scenes drawn now, the largest.
+        const drawing: RendererState[] = renderers.filter((x: RendererState): boolean => x.recent.size > 0 && x.last >= draws - STALE_DRAWS);
         if (drawing.length) {
-            const best: { r: any; recent: Map<any, { camera: any; screenCamera?: any }> } = drawing.reduce(
-                (a: { r: any }, b: { r: any }): any => (area(b.r) > area(a.r) ? b : a)
-            ) as { r: any; recent: Map<any, { camera: any; screenCamera?: any }> };
-            const scene: any = largest([...best.recent.keys()]);
-            const entry: { camera: any; screenCamera?: any } | undefined = best.recent.get(scene);
+            const best: RendererState = drawing.reduce((a: RendererState, b: RendererState): RendererState => (area(b.r) > area(a.r) ? b : a));
+            const current: any[] = [...best.recent.entries()].filter(([, e]: [any, Entry]): boolean => e.last >= best.last - STALE_DRAWS).map(([scene]: [any, Entry]): any => scene);
+            const scene: any = largest(current);
+            const entry: Entry | undefined = best.recent.get(scene);
             return { renderer: best.r, scene, camera: entry && (entry.screenCamera || entry.camera) };
         }
-        return { renderer: renderers.length ? renderers[0].r : undefined, scene: largest(scenes) };
+        return { renderer: renderers.length ? renderers[renderers.length - 1].r : undefined, scene: largest(scenes) };
     };
 
     const r2: (v: number) => number = (v: number): number => Math.round(v * 100) / 100;

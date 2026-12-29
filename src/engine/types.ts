@@ -18,7 +18,10 @@ export interface DecisionEngine {
     readonly kind: EngineKind;
     /** Human-readable, e.g. "jev (jev-latest)". */
     readonly label: string;
-    ask(state: unknown, questions: Record<string, Question>): Promise<SystemOneResponse>;
+    /** `images`: pictures the state names by their `ref` (an engine that sees images: `seesImages`). */
+    ask(state: unknown, questions: Record<string, Question>, images?: EngineImage[]): Promise<SystemOneResponse>;
+    /** Takes pictures in the state (Jev 1.13+: TypeSafe's "danger zone" images); the others read text only. */
+    readonly seesImages?: boolean;
     /** Opens the connection ahead of the first question, while the page loads; optional. */
     warmUp?(): void;
     /**
@@ -29,6 +32,12 @@ export interface DecisionEngine {
     keepWarm?(): () => void;
     /** Whether the engine is configured; never throws. */
     health(): Promise<EngineHealth>;
+}
+
+/** A picture handed to an engine with a state: the state names it by `ref` (a string that occurs nowhere else). */
+export interface EngineImage {
+    ref: string;
+    png: Buffer;
 }
 
 export interface EngineHealth {

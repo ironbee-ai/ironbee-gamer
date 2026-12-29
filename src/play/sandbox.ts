@@ -437,6 +437,30 @@ export class Predicate {
     }
 }
 
+/**
+ * An expression's value over the raw input (`raw`), the screen's text (`ocr`: its lines, the last read; null before one)
+ * and a `memory` that lasts across its calls, in its own context: an
+ * Android game's score read from what the device reads (its Unity objects, its screen) — a measure apart from the
+ * extractor, which the tuner rewrites. The value crosses as JSON.
+ */
+export class Evaluator {
+    private readonly context: vm.Context;
+
+    constructor(expression: string, seed: number = 1) {
+        this.context = newContext("ibgamer-evaluator");
+        seedMath(this.context, seed);
+        compile(this.context, expression, ["raw", "memory", "ocr"]);
+        run(this.context, "globalThis.__memory = {}", COMPILE_TIMEOUT_MS);
+    }
+
+    value(raw: unknown, ocr?: unknown): unknown {
+        return withInput(this.context, { __in: JSON.stringify(raw ?? null), __ocr: JSON.stringify(ocr ?? null) }, (): unknown => {
+            const out: string | undefined = run(this.context, "JSON.stringify(__compiled.call(null, JSON.parse(__in), __memory, JSON.parse(__ocr))) || 'null'", CALL_TIMEOUT_MS);
+            return out === undefined ? undefined : JSON.parse(out);
+        });
+    }
+}
+
 /** Throws a ScriptError when the source does not compile to a function (a tuner's output, an import). */
 export function checkExtractor(source: string): void {
     new Extractor(source);

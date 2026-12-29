@@ -1,0 +1,127 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./shadcn.css";
+@import "@fontsource-variable/geist";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+    --font-heading: var(--font-sans);
+    --font-sans: 'Geist Variable', sans-serif;
+    --color-chart-5: var(--chart-5);
+    --color-chart-4: var(--chart-4);
+    --color-chart-3: var(--chart-3);
+    --color-chart-2: var(--chart-2);
+    --color-chart-1: var(--chart-1);
+    --color-sidebar: var(--sidebar);
+    --color-sidebar-foreground: var(--sidebar-foreground);
+    --color-sidebar-accent: var(--sidebar-accent);
+    --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+    --color-sidebar-border: var(--sidebar-border);
+    --color-sidebar-ring: var(--sidebar-ring);
+    --color-serious: var(--serious);
+    --color-medium: var(--medium);
+    --color-good: var(--good);
+    --color-ring: var(--ring);
+    --color-input: var(--input);
+    --color-border: var(--border);
+    --color-destructive: var(--destructive);
+    --color-accent-foreground: var(--accent-foreground);
+    --color-accent: var(--accent);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-muted: var(--muted);
+    --color-secondary-foreground: var(--secondary-foreground);
+    --color-secondary: var(--secondary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-primary: var(--primary);
+    --color-popover-foreground: var(--popover-foreground);
+    --color-popover: var(--popover);
+    --color-card-foreground: var(--card-foreground);
+    --color-card: var(--card);
+    --color-foreground: var(--foreground);
+    --color-background: var(--background);
+    /* One corner everywhere: 4px. Only a radio's mark is round. */
+    --radius-sm: 2px;
+    --radius-md: 4px;
+    --radius-lg: 4px;
+    --radius-xl: 4px;
+    --radius-2xl: 4px;
+    --radius-3xl: 4px;
+    --radius-4xl: 4px;
+}
+
+/* Measured from the reference picture: navy glass, white for what is chosen, bright green (#00ff8b) for what acts, red, orange and green for how a game stands. */
+:root {
+    --background: #0a1319;
+    --foreground: #f4f7f8;
+    --card: rgb(6 12 17 / 0.72);
+    --card-foreground: #f4f7f8;
+    --popover: #111b22;
+    --popover-foreground: #f4f7f8;
+    --primary: #00ff8b;
+    --primary-foreground: #0e1512; /* Radix Colors, green 1 */
+    --secondary: rgb(255 255 255 / 0.1);
+    --secondary-foreground: #f4f7f8;
+    --muted: rgb(255 255 255 / 0.09);
+    --muted-foreground: #a9b5bc;
+    --accent: rgb(255 255 255 / 0.1);
+    --accent-foreground: #ffffff;
+    --destructive: #ff7d55;
+    --serious: #c8431c;
+    --medium: #f28a2e;
+    --good: #2f7537;
+    --border: rgb(255 255 255 / 0.09);
+    --input: rgb(255 255 255 / 0.16);
+    --ring: #00ff8b;
+    --chart-1: #00ff8b;
+    --chart-2: #3e5360;
+    --chart-3: #f28a2e;
+    --chart-4: #2f7537;
+    --chart-5: #c8431c;
+    --sidebar: rgb(4 9 13 / 0.5);
+    --sidebar-foreground: #c3ccd1;
+    --sidebar-accent: rgb(255 255 255 / 0.1);
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: rgb(255 255 255 / 0.07);
+    --sidebar-ring: #00ff8b;
+    --radius: 4px;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+    }
+  body {
+    @apply bg-background text-foreground;
+    }
+  html {
+    @apply font-sans;
+    }
+  h1, h2, h3 {
+    @apply text-balance;
+    }
+  button:not(:disabled), a[href] {
+    cursor: pointer;
+    }
+}
+
+/* The room behind the panels: the forest road of Low Sun, blurred into light and dark. */
+@utility backdrop {
+    background: linear-gradient(to bottom, rgb(5 12 17 / 0.14) 35%, rgb(5 12 17 / 0.72) 100%), linear-gradient(to right, rgb(5 12 17 / 0.45), transparent 45%);
+}
+/* A picture that carries white text is darkened only where the text stands. */
+@utility scrim { background-image: linear-gradient(to right, rgb(4 10 15 / 0.84) 0%, rgb(4 10 15 / 0.45) 38%, transparent 68%); }
+@utility tint-serious { background-image: linear-gradient(to bottom, #0f0d0e 20%, #6b1e0c); }
+@utility tint-medium { background-image: linear-gradient(to bottom, #17130f 20%, #7a390a); }
+@utility tint-good { background-image: linear-gradient(to bottom, #0b1413 20%, #1d4a23); }
+@utility tint-new { background-image: linear-gradient(to bottom, #12181b 20%, #3a4144); }
+
+@media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+    }
+}
+
+/* A thin edge, so a white picture still ends somewhere on a white card. */
+@utility pic { @apply rounded-md object-cover; outline: 1px solid rgb(255 255 255 / 0.12); outline-offset: -1px; }

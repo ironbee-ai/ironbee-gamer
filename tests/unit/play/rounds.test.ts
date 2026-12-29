@@ -9,6 +9,7 @@ describe("a start or resume sequence as the browser takes it", (): void => {
             { hold: ["a"], click: true, waitMs: 1000, advanceMs: 0, observe: false },
         ]);
         expect(inputSteps(undefined)).toEqual([]);
+        expect(inputSteps([{ typeFrom: "window.level", advanceMs: 500 }])).toEqual([{ typeFrom: "window.level", advanceMs: 500, observe: false }]);
     });
 
     it("lets the keys a holdFrom step named go with the next step, when that one names no keys to hold", (): void => {

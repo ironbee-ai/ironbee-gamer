@@ -106,6 +106,7 @@ describeLive("game tools in a DevTools daemon", (): void => {
             "cookies.html",
             "partitioned.html",
             "menu.html",
+            "title.html",
             "zone.html",
             "rng.html",
             "buffers.html",
@@ -875,6 +876,27 @@ describeLive("game tools in a DevTools daemon", (): void => {
             await client.step({ click: true, advanceMs: 16 });
         }
         expect((await client.step({})).raw).toEqual({ page: "play", hits: 3, misses: 0 });
+    });
+
+    it("clicks a page element by its selector and types text into what has the focus: a way in made of page elements", async (): Promise<void> => {
+        await client.open({ url: `${url}title.html`, adapters: [], read: "window.state()", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c" });
+        expect((await client.step({ clickOn: "#play", advanceMs: 16 })).raw).toMatchObject({ screen: "name" });
+        await expect(client.step({ clickOn: "#missing", advanceMs: 16 })).rejects.toThrow(/nothing to click: #missing/);
+        await client.step({ clickOn: "#nick", advanceMs: 16 });
+        // Each character a key going down and up, which the step waits to reach the page: then Enter takes the name.
+        expect((await client.step({ type: "Player 1", press: ["Enter"], advanceMs: 16 })).raw).toEqual({ screen: "playing", nick: "Player 1", keysDown: 9 });
+    });
+
+    it("types the text a page expression gives — the seed's own, on a seeded page — and nothing for anything else", async (): Promise<void> => {
+        const typed = async (seed: number | undefined, typeFrom: string): Promise<unknown> => {
+            await client.open({ url: `${url}title.html`, adapters: [], read: "window.state()", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c", ...(seed !== undefined ? { seed } : {}) });
+            await client.step({ clickOn: "#play", advanceMs: 16 });
+            await client.step({ clickOn: "#nick", advanceMs: 16 });
+            return (await client.step({ type: "P", typeFrom, press: ["Enter"], advanceMs: 16 })).raw;
+        };
+        expect(await typed(202, "'-' + window.__ibgamer.seed")).toMatchObject({ screen: "playing", nick: "P-202" });
+        expect(await typed(undefined, "window.__ibgamer && window.__ibgamer.seed")).toMatchObject({ screen: "playing", nick: "P" });
+        expect(await typed(7, "'ğ'")).toMatchObject({ nick: "P" });
     });
 
     it("reproduces a course from a seed, and a new page load resets it", async (): Promise<void> => {

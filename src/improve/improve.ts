@@ -23,9 +23,11 @@ import { GameBrowser } from "../devtools/client";
 import { DecisionEngine, EngineKind } from "../engine";
 import { LIVE_LATENCY, liveFloorMs, offeredConfig, playConfigs } from "../game/configs";
 import { GameDefinition, PlayConfig, Profile } from "../game/types";
-import { Library, ProfileSummary } from "../library/store";
+import { GameSource, Library, ProfileSummary } from "../library/store";
 import { TickEvent } from "../play/player";
+import { FindStartOptions, FoundStart } from "../reader/start-finder";
 import { profileHash } from "../run/decision-log";
+import { customScriptOf } from "../run/play";
 import { layaToTeach } from "../train/train-for";
 import { Decider, TrainHooks, TrainOptions, TrainResult } from "../train/trainer";
 import { CheckGame, checkPlay, CheckReport, CheckSide, LIVE_GAMES_PER_SEED, Verdict } from "./check";
@@ -73,6 +75,11 @@ export interface ImproveDeps {
     engines: ImproveEngines;
     train(options: TrainOptions): Promise<TrainResult>;
     distill(options: DistillOptions): Promise<DistillResult>;
+    /**
+     * The way into the game's play, found by the trainer (src/reader/start-finder.ts): asked before anything else for a
+     * game the person added whose start was not found so (`startFound`). None: the start is taken as it is.
+     */
+    findStart?(options: FindStartOptions): Promise<FoundStart>;
     /** What a distillation needs that is not a fix's: the port, the base checkpoint, the teacher's rows, … */
     distillDefaults: Omit<DistillOptions, "gameId" | "profileVersion" | "rounds" | "studentGames" | "resume" | "lag" | "live" | "workDir" | "signal" | "hooks">;
 }
@@ -237,6 +244,35 @@ function lessonText(lesson: LayaLesson): string {
 export class Improver {
     constructor(private readonly deps: ImproveDeps) {}
 
+    /**
+     * A game the person added is played only once its way in is found: a start that stops on a menu has every game of
+     * the training played on the menu, and the version learns the menu. Found, the start is saved with the game.
+     */
+    private async wayIn(game: GameDefinition, options: ImproveOptions): Promise<GameDefinition> {
+        if (!this.deps.findStart || game.startFound || this.deps.library.sourceOf(game.id) !== GameSource.USER) {
+            return game;
+        }
+        const log: (line: string) => void = (line: string): void => options.hooks?.onLog?.(line);
+        log(`— finding the way into ${game.name}'s play: the trainer reads each screen and names the next input, then the steps are checked on a fresh load`);
+        const customScript: string | undefined = customScriptOf(this.deps.library, { game });
+        const found: FoundStart = await this.deps.findStart({
+            game,
+            ...(customScript ? { customScript } : {}),
+            workDir: path.join(options.workDir, "start"),
+            ...(options.signal ? { signal: options.signal } : {}),
+            onLog: log,
+            onPhase: (text: string): void => options.hooks?.onPhase?.(text),
+        });
+        const saved: GameDefinition = this.deps.library.saveGame({ ...game, start: found.start, startFound: true });
+        log(
+            found.added
+                ? `the way in: ${found.added} step${found.added === 1 ? "" : "s"} added to the start, checked on seed${found.verifiedOn.length === 1 ? "" : "s"} ${found.verifiedOn.join(", ")}` +
+                      (this.deps.library.profiles(game.id).length ? " — the versions there are were set up from the screens the old start stopped on" : "")
+                : `the start already reaches play (checked on seed ${found.verifiedOn.join(", ")})`
+        );
+        return saved;
+    }
+
     private log(options: ImproveOptions, line: string): void {
         options.hooks?.onLog?.(line);
     }
@@ -281,7 +317,7 @@ export class Improver {
 
     async improve(options: ImproveOptions): Promise<ImproveResult> {
         const library: Library = this.deps.library;
-        const game: GameDefinition = library.game(options.gameId);
+        const game: GameDefinition = await this.wayIn(library.game(options.gameId), options);
         if (options.live && options.engine === EngineKind.JEV) {
             throw new Error("Jev is not played with the clock running: a decision takes it ~275 ms");
         }

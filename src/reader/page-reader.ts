@@ -48,7 +48,7 @@ const THREE_SCENE_FILE: string = "three-scene.json";
 /**
  * The boot a page being added boots in: looked at (the UI's probe, the reader's look: the clock running, real time),
  * checked (the reader's check: game time) and played (the add-a-game wizard saves it as the game's `bootMs`, in
- * src/server/ui/app.js: keep the two alike) — so a start picked on the probe's picture, or checked here, is pressed
+ * ui/src/lib/new-game.ts: keep the two alike) — so a start picked on the probe's picture, or checked here, is pressed
  * no sooner in play than it was seen.
  */
 export const PROBE_BOOT_MS: number = 4_000;
@@ -336,8 +336,8 @@ function isScoreReading(value: unknown): boolean {
 type ProbedCanvas = ProbeResult["canvases"][number];
 
 /**
- * What a game's clicks land on, by the rule the add-a-game wizard saves a game's `clickTarget` with (`clickTargetOf`
- * in src/server/ui/app.js: keep the two alike): the largest canvas — named by the probe's selector unless it is the
+ * What a game's clicks land on, by the rule the add-a-game wizard saves a game's `clickTarget` with (`targetOf`
+ * in ui/src/lib/new-game.ts: keep the two alike): the largest canvas — named by the probe's selector unless it is the
  * first one, game_step's default —, else the page body when it has a size. Undefined: the default.
  */
 export function clickTargetFor(probe: ProbeResult): string | undefined {
@@ -454,6 +454,61 @@ function replyOf(text: string): Reply {
     return out;
 }
 
+/** The page's code into the work directory (`scripts/`, made when it is not there), and the list of files the trainer is told about. */
+export async function collectPageCode(
+    probe: ProbeResult,
+    pageUrl: string,
+    workDir: string,
+    download?: (url: string) => Promise<string>
+): Promise<Array<{ path: string; what: string }>> {
+    mkdirSync(path.join(workDir, "scripts"), { recursive: true });
+    const fetchText: (url: string) => Promise<string> = download ?? ((url: string): Promise<string> => fetchScript(url, pageUrl));
+    const files: Array<{ path: string; what: string }> = [];
+    const skipped: string[] = [];
+    let index: number = 0;
+    let downloads: number = 0;
+    for (const url of (probe.scripts ?? []).filter((u: string): boolean => /^https?:/.test(u))) {
+        const refusal: string | undefined = scriptRefusal(url, pageUrl);
+        if (refusal) {
+            skipped.push(`${url} (not downloaded: ${refusal})`);
+            continue;
+        }
+        if (++downloads > MAX_SCRIPTS) {
+            break;
+        }
+        let text: string;
+        try {
+            text = await fetchText(url);
+        } catch (err: unknown) {
+            skipped.push(
+                err instanceof ScriptTooLargeError
+                    ? `${url} (${err.message}: an engine or library build)`
+                    : `${url} (could not be downloaded: ${err instanceof Error ? err.message : String(err)})`
+            );
+            continue;
+        }
+        if (text.length > MAX_SCRIPT_CHARS) {
+            skipped.push(`${url} (${Math.round(text.length / 1000)} KB: an engine or library build)`);
+            continue;
+        }
+        const name: string = scriptFile(++index, url);
+        writeFileSync(path.join(workDir, "scripts", name), text);
+        files.push({ path: `./scripts/${name}`, what: `the page's script ${url}` });
+    }
+    for (const [i, text] of (probe.inlineScripts ?? []).entries()) {
+        const name: string = `inline-${i + 1}.js`;
+        writeFileSync(path.join(workDir, "scripts", name), text);
+        files.push({ path: `./scripts/${name}`, what: "a script written into the page itself" });
+    }
+    writeFileSync(
+        path.join(workDir, "page.json"),
+        JSON.stringify({ url: probe.url, title: probe.title, canvases: probe.canvases, engines: probe.engines, globals: probe.globals ?? [], skipped, text: probe.bodyText }, null, 1)
+    );
+    files.unshift({ path: "./page.json", what: "the page: its canvases, the engines found, the globals the page's own scripts added (name: kind), the scripts left out, and the first lines of the text it shows (\"text\": its own instructions, when it has them)" });
+    files.unshift({ path: "./screenshot.png", what: "the page after it loaded" });
+    return files;
+}
+
 export class PageReaderWriter {
     constructor(private readonly deps: PageReaderDeps) {}
 
@@ -463,7 +518,7 @@ export class PageReaderWriter {
         const probe: ProbeResult = await this.look(options);
         const phaser: boolean = probe.suggested === Adapter.PHASER || probe.engines.includes("Phaser");
         const three: boolean = !phaser && isThreePage(probe);
-        const files: Array<{ path: string; what: string }> = await this.collect(probe, options.url, options.workDir);
+        const files: Array<{ path: string; what: string }> = await collectPageCode(probe, options.url, options.workDir, this.deps.fetchText);
         if (three && existsSync(path.join(options.workDir, THREE_SCENE_FILE))) {
             files.push({ path: `./${THREE_SCENE_FILE}`, what: "the Three.js helper's summary of the scene as the page first showed it (window.__ibgamer.three.dump())" });
         }
@@ -531,55 +586,6 @@ export class PageReaderWriter {
         } finally {
             await browser.close();
         }
-    }
-
-    /** The page's code into the work directory, and the list of files the trainer is told about. */
-    private async collect(probe: ProbeResult, pageUrl: string, workDir: string): Promise<Array<{ path: string; what: string }>> {
-        const fetchText: (url: string) => Promise<string> = this.deps.fetchText ?? ((url: string): Promise<string> => fetchScript(url, pageUrl));
-        const files: Array<{ path: string; what: string }> = [];
-        const skipped: string[] = [];
-        let index: number = 0;
-        let downloads: number = 0;
-        for (const url of (probe.scripts ?? []).filter((u: string): boolean => /^https?:/.test(u))) {
-            const refusal: string | undefined = scriptRefusal(url, pageUrl);
-            if (refusal) {
-                skipped.push(`${url} (not downloaded: ${refusal})`);
-                continue;
-            }
-            if (++downloads > MAX_SCRIPTS) {
-                break;
-            }
-            let text: string;
-            try {
-                text = await fetchText(url);
-            } catch (err: unknown) {
-                skipped.push(
-                    err instanceof ScriptTooLargeError
-                        ? `${url} (${err.message}: an engine or library build)`
-                        : `${url} (could not be downloaded: ${err instanceof Error ? err.message : String(err)})`
-                );
-                continue;
-            }
-            if (text.length > MAX_SCRIPT_CHARS) {
-                skipped.push(`${url} (${Math.round(text.length / 1000)} KB: an engine or library build)`);
-                continue;
-            }
-            const name: string = scriptFile(++index, url);
-            writeFileSync(path.join(workDir, "scripts", name), text);
-            files.push({ path: `./scripts/${name}`, what: `the page's script ${url}` });
-        }
-        for (const [i, text] of (probe.inlineScripts ?? []).entries()) {
-            const name: string = `inline-${i + 1}.js`;
-            writeFileSync(path.join(workDir, "scripts", name), text);
-            files.push({ path: `./scripts/${name}`, what: "a script written into the page itself" });
-        }
-        writeFileSync(
-            path.join(workDir, "page.json"),
-            JSON.stringify({ url: probe.url, title: probe.title, canvases: probe.canvases, engines: probe.engines, globals: probe.globals ?? [], skipped, text: probe.bodyText }, null, 1)
-        );
-        files.unshift({ path: "./page.json", what: "the page: its canvases, the engines found, the globals the page's own scripts added (name: kind), the scripts left out, and the first lines of the text it shows (\"text\": its own instructions, when it has them)" });
-        files.unshift({ path: "./screenshot.png", what: "the page after it loaded" });
-        return files;
     }
 
     /**

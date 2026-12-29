@@ -14,6 +14,7 @@
  * before the engine sees a state, and the tuner is told how many were.
  */
 
+import { androidPackageOf } from "../devtools/protocol";
 import { MIN_PAUSED_TICK_MS, pausedTickMs } from "../game/configs";
 import { rawFormat } from "../game/open";
 import { GameDefinition, Perception, PlanConfig, Profile, RegressionTest } from "../game/types";
@@ -98,6 +99,26 @@ export const MAX_USER_NOTE_CHARS: number = 2000;
  * Notes from the person training the game — what they saw it do, or want it to do — for the trainer to act on. They cannot
  * change how a version is judged (it is kept only when it scores higher) nor the division of labor.
  */
+/**
+ * What the score is to the trainer. A score expression reads the game itself, out of the trainer's sight. A score from
+ * the state (`fromState`: every Android game, a game no expression reads) is the extractor's own `score` and `over`: a
+ * state that never says over plays out its whole budget, and a score it never counts measures nothing (Hopper's first
+ * trained version on Android, 2026-10-21: told the score was "measured from the game's own state", it reported neither,
+ * and played 0 in every game while the game itself counted).
+ */
+export function scoreRule(game: GameDefinition): string {
+    if (!game.score.fromState || game.score.expression) {
+        return `SCORE: ${game.score.label} (measured from the game's own state; you never see that reading as a state field).`;
+    }
+    return (
+        `SCORE: ${game.score.label} — measured from YOUR state, nothing else reads the game: the extractor must report \`score\` (a number: ` +
+        `${game.score.label}, read off what the screen shows — its digits — or counted in memory as it happens) and \`over\` (true once the ` +
+        "game has ended: its game-over screen, the player gone). A state that never says over plays out the whole budget as if it never lost, and a " +
+        "score that never moves measures nothing: every version would tie at 0 and none could be kept. Keep score and over out of the rules (teacher, " +
+        "instructions): they are the measure, not something to act on."
+    );
+}
+
 function userNoteRule(note: string | undefined): string {
     const text: string | undefined = note?.trim();
     if (!text) {
@@ -131,10 +152,16 @@ export function setupPrompt(input: SetupPromptInput): string {
                                 ? "Every step, the game's canvas is read as a small colour grid (nothing on this page says what is drawn). Find things by " +
                                   "their colours, as the screenshots show them: the cells of a colour and their bounding boxes, a colour's centre or lowest " +
                                   "row. Keep the state small — positions, distances, counts, never the grid itself"
-                                : "Every step, the game's own reader gives its raw input (the game's state as its code keeps it)";
-    return `You are setting up a fast game-playing loop for a browser game you have never seen the code of.
+                                : game.perception.adapter === Perception.UNITY
+                                    ? "Every step, a generic Unity reader in the game's process gives the game's own objects — its scripts' live " +
+                                      "instances, where each is in the world and their plain fields (it knows nothing about this game). Find the player, " +
+                                      "the obstacles and the score among them by their classes, names and fields; a field that is the answer (a " +
+                                      "recommended move) must not be passed on"
+                                    : "Every step, the game's own reader gives its raw input (the game's state as its code keeps it)";
+    return `You are setting up a fast game-playing loop for ${androidPackageOf(game.url) !== undefined ? "an Android game" : "a browser game"} you have never seen the code of.
 
 GOAL (the game's instructions, from the player): "${game.goal}"
+${scoreRule(game)}
 
 ${perception}. Its format: ${rawFormat(game)}
 
@@ -147,7 +174,7 @@ The decision engine is fast (a few hundred ms) but text-only, and weak at spatia
 DIVISION OF LABOR (strict): the state carries features, never the answer. No field may name or recommend an action (fields like recommended/advice/bestAction/nextAction/should…, or any field whose value is an action id, are stripped before the engine sees the state). The rules that map features to actions go in "notes".
 
 Write \`function extract(raw, memory, info)\` returning a small plain JSON state (no functions, no cycles), run once per decision. \`memory\` is an object that persists across the decisions of one game (velocities, counters, what was seen before); \`info.lagMs\` is how many ms after this frame the decision takes effect (0 when the game waits for every decision); \`info.nowMs\` is the game time of this frame in ms (it may be missing on a replay: then frames are tickMs apart). It runs in a bare JavaScript sandbox: no DOM, no console, no require — plain JavaScript and its built-ins only. Keep it well under 5 ms. Handle things you have not seen yet (a new kind of object, other score digits): report an unknown thing with its position and size rather than dropping it, and never report decoration (backgrounds, effects, the score display) as something that matters to play.
-Also give the action set: a small list of discrete choices; each has "keys" (keys held while the action is in force; [] holds nothing) or "click": true (one click on the game's centre) or "click": {"x": 0.25, "y": 0.5} (one click at that point, as fractions of the game's width and height) or "pointer": true / {"x", "y"} (the mouse button held down there while the action is in force; any other action lets it go — for an input that acts while it is held, or on its release).
+Also give the action set: a small list of discrete choices; each has "keys" (keys held while the action is in force; [] holds nothing) or "click": true (one click on the game's centre) or "click": {"x": 0.25, "y": 0.5} (one click at that point, as fractions of the game's width and height) or "pointer": true / {"x", "y"} (the mouse button held down there while the action is in force; any other action lets it go — for an input that acts while it is held, or on its release; on a phone's touch screen a list of points holds as many fingers) or "swipe": {"from": {"x", "y"}, "to": {"x", "y"}, "ms": 150} (a finger drawn from one point to the other over ms when the action is decided, as a click; a list of swipes moves as many fingers at once — a pinch).
 
 ${input.withTeacher ? `
 Also write the rules as code: \`function teach(state) { … }\` returns the action id your rules choose for a state (or probabilities by action id where they leave it open). Two things a small model learns badly: a counter that only grows as the game goes on (items collected, the score, a level number, frames played) lets it act on WHEN it is — at the 37th item, this action — instead of on the situation the rules look at, so keep such counters out of the state unless a rule truly needs one; and where two or more actions are equally good (the same outcome either way), return probabilities that share between them ({\"a\": 0.5, \"b\": 0.5} for two actions a and b) rather than one pick — a single pick teaches it an arbitrary tie-break that then counts as a mistake. It runs in the same bare sandbox, once per state, with no memory — so whatever a rule needs from earlier frames must already be a state field. Where the right move depends on more than the next moment — other things moving at the same time, an action whose result shows only later — let it search: a breadth-first search over the positions that can be reached, or a short lookahead over the actions. ${TEACHER_TIME} ${NO_STATE_FRAMES} While the profile is trained, the teacher plays; afterwards a small local model is fine-tuned to make the same choices from the state alone, and plays live. The teacher and your notes are the same rules: code and words. That model reads at most ~1000 tokens of state (JSON as text), and the shorter the better: keep the state to a few dozen named fields — no raw grids, no long per-object or per-option lists; summarise them into the fields the rules compare (for a choice among many options, the predicted outcome of each ACTION, not of every option).
@@ -248,10 +275,10 @@ ${input.rules
         : `- A fast DECISION ENGINE (${input.engineLabel}, ${ms} per decision) sees { game: <that state> }, the goal, your INSTRUCTIONS text, and the ACTIONS (id + description), and picks one action. It is text-only; it follows clear rules written in terms of state fields well, but it does not do arithmetic or spatial reasoning reliably — compute what a rule needs in the extractor and give it a named field. Rules must name fields that exist in the state.`}
 - ${input.realtime ? realtimeRule(input.realtime) : "The game's clock is frozen while deciding, so decision speed costs no game time."} The page runs an animation frame every 16 ms of game time: a tickMs that is a multiple of 16 gives every decision the same number of frames (33 ms would give one decision in 16 three frames). tickMs is at least ${MIN_PAUSED_TICK_MS} (two frames; a shorter one is raised to it): a decision takes the engine that plays live about that long, and a game watched at its own speed must not fall behind it — where a moment between two decisions matters, the state must say so a decision ahead. An episode ends when the game is over or its game-time budget (${input.gameSeconds} s) runs out; the number of decisions is not limited. ${timing}
 - Optional askWhen: a JavaScript expression over \`state\`. When it is false the engine is not asked and its last decision stays in force (keys stay held; a click is not repeated). Every decision costs wall time, so a game watched live plays much smoother when calm stretches skip the engine — but askWhen must be true at every moment where the choice matters, and it names no action. Omit it (null) when in doubt.
-- Input: an action with "keys" holds those keys; keys chosen again next decision stay held (not re-pressed); other keys are released. An action with "click": true clicks the game's centre once; "click": {"x", "y"} clicks that point (fractions of the game's width and height). An action with "pointer": true (or {"x", "y"}) holds the mouse button down there while it is in force; choosing another action releases it. When the same action is chosen with no change in the state twice or more, its description is marked as ignored by the game.
+- Input: an action with "keys" holds those keys; keys chosen again next decision stay held (not re-pressed); other keys are released. An action with "click": true clicks the game's centre once; "click": {"x", "y"} clicks that point (fractions of the game's width and height). An action with "pointer": true (or {"x", "y"}; a list of points on a phone: as many fingers) holds the mouse button down there while it is in force; choosing another action releases it. An action with "swipe": {"from", "to", "ms"} draws a finger (the mouse) from one point to the other when it is decided, as a click does once (a list: as many fingers at once). When the same action is chosen with no change in the state twice or more, its description is marked as ignored by the game.
 
 GAME: ${game.goal}
-SCORE: ${game.score.label} (measured from the game's own state; you never see that reading as a state field).
+${scoreRule(game)}
 RAW INPUT FORMAT: ${rawFormat(game)}
 FILES you may Read (in the current directory):
 ${input.files.map((f: { path: string; what: string }): string => `  - ${f.path}: ${f.what}`).join("\n")}
@@ -273,5 +300,5 @@ ${
 Where you fix a failure, add regression tests that pin the fix down. A test runs the extractor over one saved window from its first frame (fresh memory; the first 3 frames are warm-up) and checks a JavaScript expression over \`state\` (and \`choice\`, the engine's decision, only if needsChoice) at the given frames ("all", or a list of frame indices). Tests may only name the windows listed above; a window's \`unread\` frames are ones the page could not be read on — the extractor never saw them, so a test checks nothing there.
 
 Reply with ONLY a JSON object, no prose, no code fence:
-{"analysis": "<what went wrong and what you changed, 2-4 sentences>", "instructions": "...", "extractor": "<full source of function extract(raw, memory, info) {...}>", "actions": [{"id": "...", "description": "...", "keys": [...] } or {"id": "...", "description": "...", "click": true | {"x": 0.25, "y": 0.5}} or {"id": "...", "description": "...", "pointer": true | {"x": 0.5, "y": 0.5}}], "decideOn": "tick" | "change", "tickMs": <number>, "maxHoldMs": <number>, "askWhen": "<expression over state>" | null,${input.rules ? ` "teacher": "<full source of function teach(state) {...}>",` : ""} "newTests": [{"window": "<id>", "ticks": "all" | [..], "needsChoice": false, "expect": "<expression over state (and choice)>", "why": "..."}]}`;
+{"analysis": "<what went wrong and what you changed, 2-4 sentences>", "instructions": "...", "extractor": "<full source of function extract(raw, memory, info) {...}>", "actions": [{"id": "...", "description": "...", "keys": [...] } or {"id": "...", "description": "...", "click": true | {"x": 0.25, "y": 0.5}} or {"id": "...", "description": "...", "pointer": true | {"x": 0.5, "y": 0.5}} or {"id": "...", "description": "...", "swipe": {"from": {"x": 0.5, "y": 0.7}, "to": {"x": 0.5, "y": 0.3}, "ms": 150}}], "decideOn": "tick" | "change", "tickMs": <number>, "maxHoldMs": <number>, "askWhen": "<expression over state>" | null,${input.rules ? ` "teacher": "<full source of function teach(state) {...}>",` : ""} "newTests": [{"window": "<id>", "ticks": "all" | [..], "needsChoice": false, "expect": "<expression over state (and choice)>", "why": "..."}]}`;
 }

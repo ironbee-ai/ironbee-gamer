@@ -3,7 +3,7 @@
  * (the adapter, the read and score expressions, the seed).
  */
 
-import { Adapter, adapterReadExpression, OpenRequest } from "../devtools/protocol";
+import { Adapter, adapterReadExpression, androidPackageOf, OpenRequest } from "../devtools/protocol";
 import { GameDefinition, Perception } from "./types";
 
 export const DEFAULT_BOOT_MS: number = 2_500;
@@ -60,6 +60,15 @@ export function rawFormat(game: GameDefinition): string {
                 "a timer, a menu), placed as sx, sy are."
             );
         case Perception.PIXELS:
+            if (androidPackageOf(game.url) !== undefined) {
+                return (
+                    "the phone's screen (an Android game) as a small colour grid: { w, h, box: { x, y, width, height } (the screen, in its pixels), px }, px a string " +
+                    "of w*h cells, row by row from the top-left, 3 hex digits a cell (red, green, blue at 4 bits each: \"f80\" is orange). The cell at column x, " +
+                    "row y is px.substr((y * w + x) * 3, 3); its channels parseInt(cell[0], 16) … (0–15). The grid knows no objects: find them by their colours " +
+                    "(what the screenshots show), as the cells of a colour and their bounding boxes. A tap is a click at a point of the screen, as fractions " +
+                    "of its width and height; a finger held down is a pointer."
+                );
+            }
             return (
                 "the game's canvas as a small colour grid: { w, h, box: { x, y, width, height } (the canvas on the page), px }, px a string of w*h cells, " +
                 "row by row from the top-left, 3 hex digits a cell (red, green, blue at 4 bits each: \"f80\" is orange). The cell at column x, row y is " +
@@ -68,10 +77,37 @@ export function rawFormat(game: GameDefinition): string {
             );
         case Perception.CUSTOM:
             return game.perception.format ?? "what the game's own perception script returns.";
+        case Perception.UNITY:
+            return (
+                "the game's own objects (an Android game built with Unity), read in its process: { objects: [{ class, name?, active?, pos?: [x, y, z], " +
+                "fields: { <name>: value } }] } | { error } — every live instance of the game's own MonoBehaviour scripts (at most 120): its class (the " +
+                "script), its GameObject's name, whether it is active, where it is in the game's world (Unity's units, y up in 2D and 3D alike), and " +
+                "its fields that hold plain values (numbers, booleans, short strings, enums as numbers, Vector2/3 as [x, y(, z)]). The score, a " +
+                "game-over flag, speeds and timers are often fields of the game's own scripts: read them there."
+            );
     }
 }
 
 export function openRequest(game: GameDefinition, options: { seed?: number; customScript?: string; realtime?: boolean } = {}): OpenRequest {
+    if (androidPackageOf(game.url) !== undefined) {
+        // An app: no page scripts or expressions, no seed (an app's random is its own); its screen read as the grid.
+        return {
+            url: game.url,
+            adapters: [],
+            android: {
+                game: game.id,
+                ...(game.android?.apk ? { apk: game.android.apk } : {}),
+                ...(game.android?.activity ? { activity: game.android.activity } : {}),
+                ...(game.perception.grid ? { grid: game.perception.grid } : {}),
+                ...(game.perception.adapter === Perception.UNITY ? { reader: "unity" as const } : {}),
+                ...(game.score.ocr ? { ocr: true } : {}),
+            },
+            bootMs: game.bootMs ?? DEFAULT_BOOT_MS,
+            // An expression over the raw input (`raw`, and a `memory` for the game), read on this side: there is no page.
+            ...(game.score.expression ? { score: game.score.expression } : {}),
+            ...(options.realtime ? { freezeClock: false } : {}),
+        };
+    }
     const adapter: Perception = game.perception.adapter;
     const adapters: Adapter[] =
         adapter === Perception.CANVAS2D ? [Adapter.CANVAS2D] : adapter === Perception.PHASER ? [Adapter.PHASER] : adapter === Perception.PIXI ? [Adapter.PIXI] : adapter === Perception.COCOS ? [Adapter.COCOS] : adapter === Perception.THREE ? [Adapter.THREE] : adapter === Perception.PIXELS ? [Adapter.PIXELS] : [];

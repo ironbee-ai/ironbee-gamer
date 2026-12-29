@@ -203,6 +203,21 @@ describe("the Three.js adapter", (): void => {
         expect(vm.runInContext("window.__ibgamer.three.scene() === world && window.__ibgamer.three.camera() === camera", context)).toBe(true);
     });
 
+    it("reads the renderer drawing now, not one a game left behind: a title demo's, its canvas as large, its scene as big", (): void => {
+        const context: vm.Context = page();
+        // The title demo draws the world for a while, then the game makes a renderer of its own for its level.
+        vm.runInContext("for (var i = 0; i < 20; i++) { renderer.render(world, camera); }", context);
+        vm.runInContext(
+            `var level = scene([mesh("imp", 0, 0, -3, 0xaa0000), mesh("tower", 0, 0, -10, 0x00ff00), mesh("wall", 0, 0, 10, 0x0000ff), mesh("door", 2, 0, -6, 0x777777)]);
+             var game = { domElement: renderer.domElement, target: null, getRenderTarget: function () { return null; }, render: function (s, c) { this.drawn = s; } };
+             hub.dispatchEvent(new CustomEvent("observe", { detail: game }));
+             for (var i = 0; i < 40; i++) { game.render(level, camera); }`,
+            context
+        );
+        expect(vm.runInContext("window.__ibgamer.three.scene() === level && window.__ibgamer.three.renderer() === game", context)).toBe(true);
+        expect(dump(context).objects[0]).toMatchObject({ name: "imp", z: -3 });
+    });
+
     it("before a frame is drawn (a menu, loading), reads the largest scene announced: world positions only", (): void => {
         const context: vm.Context = page();
         const before: any = dump(context);

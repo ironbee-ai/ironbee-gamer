@@ -1,6 +1,8 @@
 # Playing a game
 
-`Player.play(options)` (src/play/player.ts) plays `episodes` games of `gameSeconds` game time.
+`Player.play(options)` (src/play/player.ts) plays `episodes` games of `gameSeconds` game time. An Android game is played
+through the same loop on an emulator (its clock held by a Frida agent, its screen read as the pixel grid, no seeds):
+docs/claude-md/android.md.
 
 - **One episode = one fresh page load** (`game_open`) on a clean origin (its cookies and storage cleared
   first, once the page before is gone — in real time too —, with those of the origins that page was on:
@@ -15,7 +17,10 @@
   versions, or a student and its teacher, are compared on identical games, and a death can be
   replayed tick by tick. `onTick` events are thinned in wall time on unasked ticks: compare by `t`.
   The DevTools recording (live view + video) starts after the first load and runs across episodes.
-- **The game's start**: its `start` input steps (`{press, hold, holdFrom, click, waitMs, advanceMs}`), as a player
+- **The game's start**: its `start` input steps (`{press, hold, holdFrom, click, clickOn, type, waitMs, advanceMs}`: `clickOn` a
+  page element by its selector — a menu's button outside the canvas —, `type` text into what has the focus — a name —,
+  both before `press`; `typeFrom` a page expression's text typed after it — a start the seed decides, `window.__ibgamer.seed`
+  being the game's seed: a shooter's seeds each go to their own level, as the game replays one game whatever the seed —; found by the trainer for a game the person added: docs/claude-md/adding-games.md, "The way in"), as a player
   would. `holdFrom` is a page expression naming the keys held for the step (released by the next, with its
   input when it names no keys to hold; after a last step, before play; `inputSteps`) — for a
   menu or a world map drawn from the seed, whose way on the page must say (a key, a list, or nothing once
@@ -142,13 +147,11 @@
   frame as null, and a kept test failed every later candidate whose extractor does not take a null (a window
   saved before then has no marks: every frame is replayed). `collect.noveltyAfterMs` lists sprites / object
   kinds first perceived after the trained horizon.
-- **A game's end, said on the screen** (the UI's live view; `renderEnd`, `endOf` in src/server/ui/app.js): a played game
+- **A game's end, said on the screen** (the UI's live view; `Stage` in ui/src/pages/game.tsx, `endOf` in ui/src/lib/format.ts): a played game
   that ends leaves its last frame standing, and one out of its time (`gameSeconds`) shows no end of its own — it looked
-  like a freeze. The screen says which it was over that frame: **Time's up** (the game time played, "as set in Game
-  seconds"), **Game over** or **Stopped** (`EpisodeSummary.stopped`: a game the play was stopped in is neither over nor
-  out of its time), with the score; between a play's games which one is loading, after the last their mean. The phase
-  line says the same instead of "done", and the Episodes tab `survived (time's up)` or `stopped`. It goes with the next
-  game's first tick, or when another run is shown; only a play's games get it (a training's follow one another).
+  like a freeze. The screen says which it was over that frame: **Time ran out** (the game time played), **Game over** or **Stopped** (`EpisodeSummary.stopped`: a game the play was stopped in is neither over nor
+  out of its time), with the score, and the table of its games says the same. Until a play's first reading the screen says what is
+  loading and for how long. It goes with the next run; only a play's games get it (a training's follow one another).
 - **Hooks**: `onPhase`, `onEpisodeStart`, `onTick` (asked ticks always, others at most every 100 ms),
   `onDecision` (every decision the engine answered — the distillation rows, each with the game's `seed` and,
   when the decision acted late, its `lag` (`{minMs, maxMs}`: the simulated range, or the real-time lag the

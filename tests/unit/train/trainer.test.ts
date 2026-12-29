@@ -131,6 +131,25 @@ describe("Trainer", (): void => {
         expect(browsers.every((b: FakeGame): boolean => b.closed || b.opened.length === 0)).toBe(true);
     });
 
+    it("tries every iteration asked for when the person training wrote notes, however many kept nothing", async (): Promise<void> => {
+        library.saveProfile("fake-runner", { ...fakeProfile({ tests: [] }) } as never);
+        const prompts: string[] = [];
+        const log: string[] = [];
+        const result: TrainResult = await new Trainer({
+            library,
+            engine: new FakeEngine(jumpWhenClose),
+            openBrowser,
+            trainer: { command: "claude", model: "opus" },
+            ask: async (prompt: string): Promise<string> => {
+                prompts.push(prompt);
+                return tunerReply({ analysis: "unchanged" });
+            },
+        }).train({ gameId: "fake-runner", iterations: 4, note: "explore first", workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
+        expect(result.savedVersions).toEqual([]);
+        expect(prompts).toHaveLength(4);
+        expect(log.some((l: string): boolean => /training stops here/.test(l))).toBe(false);
+    });
+
     it("tells the tuner that its attempt before ran out of time — nothing of it kept — and to decide sooner", async (): Promise<void> => {
         library.saveProfile("fake-runner", { ...fakeProfile({ tests: [] }) } as never);
         const prompts: string[] = [];

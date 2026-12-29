@@ -157,7 +157,8 @@ failure window), and training stops once the best version's mean reaches it.
 4. **Accept** only if the candidate's mean beats the best's on the same seeds (a candidate is drafted —
    and its games reported — under the number it would be saved as, after every version there is): saved
    with `tests = best.tests + newTests`, `results`, `parent`, `note = analysis`. Two failed or rejected
-   iterations in a row stop training.
+   iterations in a row stop training — unless the person wrote notes for the trainer: then every iteration asked for is
+   tried (what they ask for often takes more than two tries to score higher).
 
 **Which LLM the trainer is** (src/train/trainer-cli.ts): a coding-agent CLI on its own login, one choice for the whole
 app — not a game's. The UI's **Trainer** pill (it names the model) opens it: the CLI (`TrainerProvider`: the Claude Code
@@ -184,6 +185,13 @@ name, read off its id (`modelDisplayName`: `claude-opus-5-5` is "Opus 5.5", `cla
 beside it in the dialog. Every call —
 setup, tuning, the teacher writer, the page reader — goes through `askTrainer`. The prompts and the JSON asked for are
 the same for both: what differs is how each is run and how its answer is read.
+
+**The score, as the trainer is told it** (`scoreRule`, src/train/prompts.ts, in the setup and the tune prompts): a score
+expression reads the game out of the trainer's sight ("you never see that reading as a state field"); a score from the
+state (`fromState` — an Android game without a screen-read score) is the extractor's own `score` and `over`, and the trainer is told so: a state
+that never says over plays out its budget as if it never lost, and a score never counted ties every version at 0. Until
+2026-10-21 every game was told the first, and Hopper's first version trained on Android reported neither: 0 in every game. An Android game with no score expression gets one before its training starts: the trainer reads it off the screen's text
+once (`ScoreReaderWriter`, docs/claude-md/android.md), saved in game.json with `ocr: true` — then the first holds.
 
 **The trainer's time limit** (`IBGAMER_TRAINER_TIMEOUT_MINUTES`, 30): one call is one run of the CLI, and one cut off
 at its limit is lost whole — no session is kept, and an answer not finished is none (a tuner with no losing game to
