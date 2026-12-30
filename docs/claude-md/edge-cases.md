@@ -20,7 +20,9 @@ empty, no case is given, or `cases` (else `MAX_CASES`) is reached.
    script on the first ticks; what fails is written again once.
 3. **The tries**, one after the other, each a fresh load. The script (drive.ts) runs once a tick in the sandbox:
    `null` leaves the tick to the rules (they bring the game to where the case begins), else it holds, presses, clicks,
-   points, asks for a picture, says `happened`. `readDrive` takes a player's inputs only. A case may name a seed, a finer
+   points, asks for a picture, says `happened`. `readDrive` takes a player's inputs only. Before each picture the page's
+   loads are waited for (`game_step`'s `settle`, 3 s at most): game time runs faster than the network, and a logo still coming was
+   once a fault. A case may name a seed, a finer
    tick, another window size, or go on past the game's end (`afterOver`).
 4. **Again**: the scripts that never said it happened, or said so when the judge sees it had not (`missed`), are written again from their readings and tried once more, or the
    trainer says why the game never lets it happen.

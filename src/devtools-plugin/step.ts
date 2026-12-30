@@ -19,6 +19,8 @@ import { runGameTime } from "./time";
 import type { Page } from "playwright-core";
 
 const MAX_ADVANCE_MS: number = 60_000;
+/** How long a step's `settle` waits for what the page is still loading. */
+const SETTLE_MS: number = 3_000;
 const MAX_WAIT_MS: number = 30_000;
 const CLICK_TIMEOUT_MS: number = 5_000;
 /** How long a step waits at most for its inputs to reach the page (real time, polled). */
@@ -203,6 +205,7 @@ export class StepGame implements Tool {
                 .optional()
                 .describe("Click the game once: its centre, or a point as fractions of its width and height."),
             clickOn: z.string().min(1).optional().describe("Click the centre of the first element this CSS selector finds (a page element, not the game's canvas)."),
+            ifShown: z.boolean().optional().describe("With clickOn: an element that is not shown is no error, nothing is clicked."),
             type: z
                 .string()
                 .min(1)
@@ -225,6 +228,7 @@ export class StepGame implements Tool {
             // Whole milliseconds: the clock runs a fraction up to the next one, and a later document's replay would not.
             advanceMs: z.number().int().min(0).max(MAX_ADVANCE_MS).default(0).describe("Game time to run after the input (whole ms)."),
             waitMs: z.number().int().min(0).max(MAX_WAIT_MS).default(0).describe("Real time to wait after the input, before advanceMs (whole ms)."),
+            settle: z.boolean().optional().describe("Then wait (real time, a few seconds at most) for what the page is still loading, for a picture of it."),
             observe: z.boolean().default(true).describe("Read the raw input and the score after."),
         };
     }
@@ -265,7 +269,7 @@ export class StepGame implements Tool {
                 }
             }
         }
-        if (args.clickOn) {
+        if (args.clickOn && (!args.ifShown || (await page.locator(args.clickOn).first().isVisible().catch((): boolean => false)))) {
             // Its box, not Playwright's click: that waits for the element to be still and stable, and nothing moves on the frozen clock.
             const box: { x: number; y: number; width: number; height: number } | null = await page
                 .locator(args.clickOn)
@@ -337,6 +341,9 @@ export class StepGame implements Tool {
         // The page's own error in a callback game time ran is reported, not thrown: the clock ran on, as the page's would.
         const pageError: string | undefined = args.advanceMs ? await runGameTime(page, args.advanceMs, state.animationClock === true) : undefined;
         const errors: Pick<StepResult, "pageError"> = pageError ? { pageError } : {};
+        if (args.settle) {
+            await state.loads?.quiet(Date.now() + SETTLE_MS);
+        }
         if (args.observe === false) {
             return { ...errors };
         }

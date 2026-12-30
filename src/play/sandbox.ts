@@ -435,6 +435,15 @@ export class Predicate {
             (): boolean => run(this.context, "__compiled.apply(null, JSON.parse(__in)) ? 'true' : 'false'", CALL_TIMEOUT_MS) === "true"
         );
     }
+
+    /** What the expression is, not only whether it holds (a count, for one); crosses as JSON. */
+    value(...args: unknown[]): unknown {
+        const input: string = JSON.stringify(this.params.map((_: string, i: number): unknown => args[i] ?? null));
+        return withInput(this.context, { __in: input }, (): unknown => {
+            const out: string | undefined = run(this.context, "JSON.stringify(__compiled.apply(null, JSON.parse(__in))) || 'null'", CALL_TIMEOUT_MS);
+            return out === undefined ? undefined : JSON.parse(out);
+        });
+    }
 }
 
 /**

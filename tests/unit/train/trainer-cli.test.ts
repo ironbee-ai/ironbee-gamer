@@ -335,6 +335,24 @@ exec sleep 20
         await expect(stopped).rejects.not.toBeInstanceOf(TrainerTimeoutError);
     }, 30_000);
 
+    it("asks once more when a call's stream goes silent, and says its connection was lost when it does so again", async (): Promise<void> => {
+        const work: string = path.join(root, "work");
+        mkdirSync(work);
+        const answer: string = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: '{"ok":1}' }] } });
+        const cli = (name: string, body: string): string => {
+            const file: string = path.join(root, name);
+            writeFileSync(file, `#!/bin/sh\ncat > /dev/null\necho x >> "${root}/${name}.calls"\n${body}\n`);
+            chmodSync(file, 0o755);
+            return file;
+        };
+        // Its first call hangs; the second talks now and then for longer than the silence allowed, and answers.
+        const once: string = cli("once", `if [ $(wc -l < "${root}/once.calls") -eq 1 ]; then exec sleep 20; fi\nfor i in 1 2 3 4 5 6 7; do echo '{"type":"system"}'; sleep 0.6; done\necho '${answer}'`);
+        await expect(askClaude({ command: once, model: "opus", silenceMs: 3_000 }, "p", work)).resolves.toBe('{"ok":1}');
+        const dead: string = cli("dead", "exec sleep 20");
+        await expect(askClaude({ command: dead, model: "opus", silenceMs: 3_000 }, "p", work)).rejects.toThrow(/its connection was lost$/);
+        expect(readFileSync(path.join(root, "dead.calls"), "utf-8")).toBe("x\nx\n");
+    }, 30_000);
+
     it("takes a choice only of a provider there is and a model id a CLI takes", (): void => {
         expect(parseTrainerChoice({ provider: "codex", model: "gpt-5.6-sol" })).toEqual({ provider: TrainerProvider.CODEX, model: "gpt-5.6-sol" });
         expect(parseTrainerChoice({ provider: "claude-code", model: "opus" })).toEqual({ provider: TrainerProvider.CLAUDE_CODE, model: "opus" });

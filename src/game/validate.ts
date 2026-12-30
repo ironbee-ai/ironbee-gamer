@@ -408,7 +408,8 @@ export function validateGame(value: unknown, where: string = "game.json"): GameD
         ...(value.description !== undefined ? { description: str(value.description, `${where}.description`) } : {}),
         url,
         ...(android ? { android } : {}),
-        goal: str(value.goal, `${where}.goal`) as string,
+        // Left empty, the trainer writes it before the game's first training.
+        goal: value.goal === undefined || (typeof value.goal === "string" && !value.goal.trim()) ? "" : (str(value.goal, `${where}.goal`) as string),
         perception: perception(value.perception, `${where}.perception`),
         ...(value.viewport !== undefined ? { viewport: viewport(value.viewport, `${where}.viewport`) } : {}),
         ...(value.bootMs !== undefined ? { bootMs: wholeMs(value.bootMs, `${where}.bootMs`, 0, 30_000) } : {}),
@@ -523,6 +524,7 @@ function action(value: unknown, where: string): GameAction {
     const click: GameAction["click"] = clickOf(value.click, `${where}.click`);
     const pointer: GameAction["pointer"] = pointerOf(value.pointer, `${where}.pointer`);
     const swipe: GameAction["swipe"] = swipeOf(value.swipe, `${where}.swipe`);
+    const clickOn: string | undefined = str(value.clickOn, `${where}.clickOn`, true);
     return {
         id,
         description: str(value.description, `${where}.description`) as string,
@@ -530,6 +532,7 @@ function action(value: unknown, where: string): GameAction {
         ...(click ? { click } : {}),
         ...(pointer ? { pointer } : {}),
         ...(swipe ? { swipe } : {}),
+        ...(clickOn ? { clickOn } : {}),
     };
 }
 
@@ -633,6 +636,7 @@ export function validateProfile(value: unknown, where: string = "profile"): Prof
         tickMs: wholeMs(value.tickMs, `${where}.tickMs`, MIN_TICK_MS, MAX_TICK_MS) as number,
         ...(value.maxHoldMs !== undefined ? { maxHoldMs: num(value.maxHoldMs, `${where}.maxHoldMs`, MIN_TICK_MS, 10_000) } : {}),
         ...(value.askWhen !== undefined ? { askWhen: str(value.askWhen, `${where}.askWhen`) } : {}),
+        ...(value.setbackWhen !== undefined ? { setbackWhen: str(value.setbackWhen, `${where}.setbackWhen`) } : {}),
         ...(value.teacher !== undefined ? { teacher: str(value.teacher, `${where}.teacher`) } : {}),
         ...(value.lagAware === true ? { lagAware: true } : {}),
         ...(value.liveOnly === true ? { liveOnly: true } : {}),

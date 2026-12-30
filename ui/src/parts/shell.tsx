@@ -94,8 +94,8 @@ export function Shell({ children }: { children: ReactNode }) {
             <SidebarInset className="min-w-0 overflow-hidden bg-transparent">
                 <header className="mx-auto flex h-16 w-full max-w-[1360px] shrink-0 items-center gap-3 px-5 lg:px-8">
                     <SidebarTrigger className="md:hidden" />
-                    <Button variant="secondary" className="w-full min-w-0 max-w-80 shrink justify-start bg-card font-normal text-foreground/75 ring-1 ring-border hover:bg-black/80" onClick={() => set({ search: true })}><SearchIcon data-icon="inline-start" className="text-primary" />Search games<kbd className="ml-auto font-sans text-xs">⌘K</kbd></Button>
-                    <Button variant="secondary" className="ml-auto bg-card ring-1 ring-border hover:bg-black/80" onClick={() => set({ dialog: { name: "add", game: "" } })}><PlusIcon data-icon="inline-start" className="text-primary" /><span className="max-sm:sr-only">Add game</span></Button>
+                    <Button variant="secondary" className="w-full min-w-0 max-w-80 shrink justify-start bg-card font-normal text-foreground/75" onClick={() => set({ search: true })}><SearchIcon data-icon="inline-start" className="text-primary" />Search games<kbd className="ml-auto font-sans text-xs">⌘K</kbd></Button>
+                    <Button variant="secondary" className="ml-auto bg-card" onClick={() => set({ dialog: { name: "add", game: "" } })}><PlusIcon data-icon="inline-start" className="text-primary" /><span className="max-sm:sr-only">Add game</span></Button>
                 </header>
                 <Offline />
                 <div data-scroll className="min-h-0 flex-1 overflow-y-auto [scrollbar-color:rgb(255_255_255/0.2)_transparent] [scrollbar-width:thin]">

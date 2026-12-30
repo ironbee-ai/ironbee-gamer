@@ -12,9 +12,9 @@ import { DecisionLog } from "../../../src/run/decision-log";
 import { finalReply, parseJsonObject, TrainerTimeoutError } from "../../../src/train/claude";
 import { setupPrompt } from "../../../src/train/prompts";
 import { runRegressionTests, TestResult } from "../../../src/train/regression";
-import { Decider, playsUnseenWell, Trainer, TrainOptions, TrainResult, UNSEEN_TOLERANCE } from "../../../src/train/trainer";
+import { Decider, finerTick, playsUnseenWell, Trainer, TrainOptions, TrainResult, UNSEEN_TOLERANCE } from "../../../src/train/trainer";
 import { FakeEngine, jumpWhenClose } from "../../helpers/fake-engine";
-import { fakeGameDefinition, FakeGame, fakeProfile, RealtimeFakeGame, RUNNER_EXTRACTOR } from "../../helpers/fake-game";
+import { fakeGameDefinition, FakeGame, fakeProfile, RealtimeFakeGame, RUNNER_EXTRACTOR, StumblingFakeGame } from "../../helpers/fake-game";
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -70,6 +70,112 @@ describe("Trainer", (): void => {
 
     afterEach((): void => {
         rmSync(root, { recursive: true, force: true });
+    });
+
+    describe("deciding more often", (): void => {
+        const right: string = "function teach(s) { return !s.air && s.dx !== null && s.dx >= 10 && s.dx <= 40 ? 'JUMP' : 'NOOP'; }";
+        const trained = async (tickMs: number, iterations: number = 1, more: Partial<TrainOptions> = {}): Promise<{ result: TrainResult; log: string[]; prompts: string[] }> => {
+            library.saveProfile("fake-runner", { ...fakeProfile({ teacher: right, tickMs }) } as never);
+            const log: string[] = [];
+            const prompts: string[] = [];
+            const trainer: Trainer = new Trainer({
+                library,
+                engine: new FakeEngine((): string => "NOOP"),
+                openBrowser,
+                trainer: { command: "claude", model: "opus" },
+                ask: async (prompt: string): Promise<string> => {
+                    prompts.push(prompt);
+                    throw new Error("no tuner today");
+                },
+            });
+            const result: TrainResult = await trainer.train({ gameId: "fake-runner", decider: Decider.RULES, iterations, workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) }, ...more });
+            return { result, log, prompts };
+        };
+
+        it("halves the tick in whole frames, down to the paused clock's shortest", (): void => {
+            expect([500, 96, 64, 48, 33, 32, 20].map(finerTick)).toEqual([240, 48, 32, 32, 32, undefined, undefined]);
+        });
+
+        it("keeps the same version at a shorter tick when it plays better, with no tuner, and tells the tuner", async (): Promise<void> => {
+            const { result, log, prompts } = await trained(192);
+            const best: Profile = library.profile("fake-runner", result.bestVersion) as Profile;
+            const first: Profile = library.profile("fake-runner", 1) as Profile;
+            expect(best.tickMs).toBe(96);
+            expect(log.join("\n")).toMatch(/deciding every 96 ms stays: every 48 ms/);
+            expect(best).toMatchObject({ teacher: right, extractor: first.extractor, actions: first.actions });
+            expect(best.results!.mean).toBeGreaterThan(first.results!.mean);
+            expect(best.results).toMatchObject({ test: { mean: expect.any(Number) }, random: { mean: expect.any(Number) } });
+            expect(library.activeVersion("fake-runner")).toBe(best.version);
+            expect(result.savedVersions).toContain(best.version);
+            expect(log.join("\n")).toMatch(/=> v2 saved: deciding every 96 ms instead of 192/);
+            expect(prompts[0]).toContain("deciding every 96 ms instead of 192: nothing else changed");
+        });
+
+        it("leaves the tick alone when it plays no better, and when nothing is to be trained", async (): Promise<void> => {
+            const same: { result: TrainResult; log: string[] } = await trained(64);
+            expect(same.result.savedVersions).toEqual([]);
+            expect(same.log.join("\n")).toMatch(/deciding every 64 ms stays/);
+            expect((await trained(192, 0)).log.join("\n")).not.toMatch(/every 96 ms/);
+        });
+    });
+
+    describe("setbacks: what goes wrong while the game goes on", (): void => {
+        const falls: string = "raw.filter(function (d) { return d.k === 'falls'; }).map(function (d) { return d.n; })[0]";
+        const never: string = "function teach() { return 'NOOP'; }";
+        const right: string = "function teach(s) { return !s.air && s.dx !== null && s.dx >= 10 && s.dx <= 40 ? 'JUMP' : 'NOOP'; }";
+        const trained = async (setbackWhen: string | undefined, answers: Array<string | Error>): Promise<{ result: TrainResult; log: string[]; prompts: string[] }> => {
+            library.saveProfile("fake-runner", { ...fakeProfile({ teacher: never, setbackWhen }) } as never);
+            const log: string[] = [];
+            const prompts: string[] = [];
+            const result: TrainResult = await new Trainer({
+                library,
+                engine: new FakeEngine((): string => "NOOP"),
+                openBrowser: (): GameBrowser => new StumblingFakeGame(),
+                trainer: { command: "claude", model: "opus" },
+                ask: async (prompt: string): Promise<string> => {
+                    prompts.push(prompt);
+                    const answer: string | Error = answers.shift() ?? new Error("no more answers");
+                    if (answer instanceof Error) {
+                        throw answer;
+                    }
+                    return answer;
+                },
+            }).train({ gameId: "fake-runner", decider: Decider.RULES, iterations: 1, workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
+            return { result, log, prompts };
+        };
+
+        it("asks what one is for a version that does not say, shows the tuner what led to them, and keeps the expression", async (): Promise<void> => {
+            const { result, log, prompts } = await trained(undefined, [JSON.stringify({ setbackWhen: falls, why: "the count" }), tunerReply({ teacher: right })]);
+            expect(prompts[0]).toContain("goes wrong while the game goes on");
+            expect(log.join("\n")).toMatch(/v1: mean .* \| setbacks [1-9]/);
+            expect(log.join("\n")).toMatch(/iteration 1: tuning \(0 failures, [1-9]\d* setbacks, [1-9]\d* new windows/);
+            // What led to each, and the window that ends at it.
+            const evidence: string = /ITS RESULTS: (.*)/.exec(prompts[1])![1];
+            const shown: any = JSON.parse(evidence).episodes[0].setbacks;
+            expect(shown.count).toBeGreaterThan(0);
+            expect(shown.shown[0]).toMatchObject({ window: "v1-seed1-setback1", before: expect.arrayContaining([{ secondsBefore: expect.any(Number), state: expect.objectContaining({ air: false }), choice: "NOOP" }]) });
+            const window: FailureWindow = library.window("fake-runner", "v1-seed1-setback1") as FailureWindow;
+            expect(window.rawFrames.length).toBeGreaterThan(10);
+            expect(window.frameInfo).toHaveLength(window.rawFrames.length);
+            // The version that jumps has none, and says what one is as the one before did.
+            expect(log.join("\n")).toMatch(/iteration 1: mean .* \| setbacks 0/);
+            expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, setbackWhen: falls });
+        });
+
+        it("trains on without them when the trainer cannot say, or says every mistake ends the game", async (): Promise<void> => {
+            const failed: { log: string[]; prompts: string[]; result: TrainResult } = await trained(undefined, [new Error("no answer"), tunerReply({ teacher: right })]);
+            expect(failed.log.join("\n")).toContain("setbacks: not watched for (no answer)");
+            expect(failed.result.savedVersions).toEqual([2]);
+            const none: { log: string[]; prompts: string[] } = await trained(undefined, [JSON.stringify({ setbackWhen: false }), tunerReply({ teacher: right })]);
+            expect(none.log.join("\n")).toContain("setbacks: none in this game");
+            expect(none.log.join("\n")).not.toMatch(/\| setbacks/);
+        });
+
+        it("keeps the best version's expression when the reply's does not compile", async (): Promise<void> => {
+            const { result, prompts } = await trained(falls, [tunerReply({ teacher: right, setbackWhen: "state.(" })]);
+            expect(prompts).toHaveLength(1);
+            expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, setbackWhen: falls });
+        });
     });
 
     it("keeps a version only when it scores higher, with the failures saved as windows", async (): Promise<void> => {
@@ -1132,9 +1238,10 @@ describe("Trainer: what it records and hands on", (): void => {
 
     it("keeps a better candidate that plays the seeds it is never shown no more than 1 % worse, and turns away one worse than that, saying so", async (): Promise<void> => {
         const scoreOn: (...args: unknown[]) => Promise<unknown> = (Trainer.prototype as any).scoreOn;
-        const run = async (candidate: number, work: string): Promise<{ result: TrainResult; log: string[] }> => {
-            // The unseen seeds' means: the best's first, then the candidate's (the random floor is played).
-            const unseen: number[] = [859.3, candidate];
+        const run = async (candidate: number, work: string, again: number[] = [859.3]): Promise<{ result: TrainResult; log: string[] }> => {
+            // The unseen seeds' means: the best's first, then the candidate's (the random floor is played) — and, before one
+            // is turned away, the best's again (the same: the game replays) and the candidate's.
+            const unseen: number[] = [859.3, candidate, ...again];
             const spy: jest.SpyInstance = jest.spyOn(Trainer.prototype as any, "scoreOn").mockImplementation(async function (this: unknown, ...args: unknown[]): Promise<unknown> {
                 if (args[5]) {
                     return scoreOn.apply(this, args);
@@ -1169,6 +1276,13 @@ describe("Trainer: what it records and hands on", (): void => {
             kept: false,
             note: expect.stringMatching(/^NOT KEPT although better on the training seeds: on other seeds, never shown, it played 850\.0 against 859\.3 \(more than 1 % worse\) — /),
         });
+        expect(refused.log.join("\n")).not.toContain("does not replay");
+        // A game that does not replay: judged on both looks, kept for them or turned away for them.
+        const lucky: { result: TrainResult; log: string[] } = await run(850, "work-3", [801.3, 900]);
+        expect(lucky.log).toContainEqual(expect.stringContaining("does not replay (v1 scored [801.3, 801.3, 801.3] on the same seeds): both played them again, over all their games 875.0 against 830.3"));
+        expect(lucky.result.savedVersions).toHaveLength(1);
+        library.setActive("fake-runner", 1);
+        expect((await run(850, "work-4", [861.3, 830])).log).toContainEqual(expect.stringMatching(/=> not kept: .* it plays 840\.0 against 860\.3/));
     });
 
     it("started from a version that is not active, the teacher it writes first is not made active either", async (): Promise<void> => {

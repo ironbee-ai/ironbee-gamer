@@ -134,7 +134,10 @@ export interface GameDefinition {
     url: string;
     /** An Android game's APK and activity. Such a game is read by its screen (pixels) and scored from its state. */
     android?: AndroidApp;
-    /** The game's own instructions, as a player reads them: the goal every decision is asked under. */
+    /**
+     * The game's own instructions, as a player reads them: the goal every decision is asked under. Empty: nobody wrote
+     * it when the game was added, and its first training has the trainer write it (src/reader/goal-writer.ts).
+     */
     goal: string;
     perception: GamePerception;
     viewport?: Viewport;
@@ -232,6 +235,11 @@ export interface GameAction {
      * points as fractions of the game; several swipes are as many fingers at once (a pinch).
      */
     swipe?: SwipePath | SwipePath[];
+    /**
+     * One click on a page element, by its selector (a CSS one, or its text: `button:has-text("Continue")`): a button beside
+     * or over the game, where no point of the game's own canvas is. Not shown, nothing is clicked.
+     */
+    clickOn?: string;
 }
 
 /**
@@ -297,6 +305,12 @@ export interface Profile {
      * engine chooses actions; this says only when a decision is worth asking for.
      */
     askWhen?: string;
+    /**
+     * A JavaScript expression over `state` and `raw`: true while something has just gone wrong for the player though the
+     * game goes on (a fall, a life lost), or a count that goes up with each. Only watched while training: those moments
+     * are shown to the tuner as a game's end is. "false": in this game every mistake ends it.
+     */
+    setbackWhen?: string;
     /**
      * The same rules as code: `function teach(state) { … }` returns an action id, or probabilities
      * by action id. It labels states for training a small local engine (Laya distillation) and plays

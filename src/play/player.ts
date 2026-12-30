@@ -20,18 +20,21 @@
  */
 
 import { randomUUID } from "crypto";
-import { GameBrowser } from "../devtools/client";
+import { GameBrowser, RecordingStopped } from "../devtools/client";
 import { androidPackageOf, OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
 import { ChoiceAnswer, DecisionEngine, EngineImage, InvalidAnswerError, Question, validateChoice } from "../engine";
 import { liveFloorMs, pausedTickMs } from "../game/configs";
+import { Mark } from "../edge/clip";
 import { openRequest, perceivedKinds } from "../game/open";
 import { DecideOn, GameAction, GameDefinition, PlanConfig, Profile } from "../game/types";
 import { sleep } from "../util/time";
+import { onGameClock } from "./film";
 import { guardState, GuardResult, stateSignature } from "./guard";
 import { latencyAt, stepTimeAt } from "./latency";
 import { planInputs, planInstructions, planQuestionId, TimedInput } from "./plan";
 import { inputSteps, Resumes } from "./rounds";
 import { ExtractInfo, Extractor, PendingInput, Predicate, ScriptError } from "./sandbox";
+import { leadingUp, MAX_SETBACK_MOMENTS, NO_SETBACKS, SetbackWatch } from "./setbacks";
 
 export enum Pace {
     /** The game advances only between decisions, as fast as they come (training, measuring). */
@@ -46,6 +49,8 @@ export enum Pace {
 }
 
 const LAST_TICKS: number = 25;
+/** Watched, the game runs at most this long at once (two of its frames): a longer tick would skip what it draws between. */
+const SEEN_MS: number = 32;
 /** REALTIME: how many recent decisions tell how late the next one will act. */
 const LAG_WINDOW: number = 15;
 /**
@@ -116,6 +121,18 @@ export interface WindowFrameInfo extends ExtractInfo {
     unread?: boolean;
 }
 
+/** A setback (src/play/setbacks.ts) with what led to it: collected for training. */
+export interface SetbackMoment {
+    atMs: number;
+    score: number;
+    /** The state it was seen in, and decisions up to 4 s before it. */
+    state: unknown;
+    before: TickRecord[];
+    /** The raw frames up to it, and what the extractor was told with each. */
+    window: unknown[];
+    windowInfo: WindowFrameInfo[];
+}
+
 export interface EpisodeResult {
     episode: number;
     seed?: number;
@@ -153,6 +170,8 @@ export interface EpisodeResult {
     failureWindow?: unknown[];
     /** What the extractor was told with each of those frames (the lag, the game time, a plan's moments). */
     failureInfo?: WindowFrameInfo[];
+    /** What went wrong while the game went on (collected for training, by the profile's `setbackWhen`): how often, and the first ones. */
+    setbacks?: { count: number; error?: string; moments: SetbackMoment[] };
     /** Things perceived for the first time after the horizon the profile was trained on. */
     novel?: NovelThing[];
     stopped?: boolean;
@@ -347,6 +366,8 @@ export class Player {
         let videoPath: string | undefined;
         let recording: boolean = false;
         let stopped: boolean = false;
+        /** The game's clock beside this machine's, over all the episodes, for the recording to be put on it (film.ts). */
+        const marks: Mark[] = [];
         const engineMs: number[] = [];
         this.engine.warmUp?.();
         // In real time a local model is kept from idling down while the page loads and between decisions: after a
@@ -372,7 +393,7 @@ export class Player {
                     options.hooks?.onRecording?.();
                 }
                 options.hooks?.onEpisodeStart?.(ep, request.seed);
-                const result: EpisodeResult = await this.episode(options, ep, request.seed, engineMs);
+                const result: EpisodeResult = await this.episode(options, ep, request.seed, engineMs, recording && options.pace !== Pace.REALTIME ? marks : undefined);
                 episodes.push(result);
                 options.hooks?.onEpisodeEnd?.(result);
                 if (result.stopped) {
@@ -383,10 +404,12 @@ export class Player {
         } finally {
             stopWarm?.();
             if (recording) {
-                videoPath = await this.browser
-                    .stopRecording()
-                    .then((r: { filePath?: string }): string | undefined => r.filePath)
-                    .catch((): undefined => undefined);
+                const { filePath, startedAt }: RecordingStopped = await this.browser.stopRecording().catch((): RecordingStopped => ({}));
+                videoPath = filePath;
+                if (filePath && startedAt !== undefined && marks.length > 1) {
+                    options.hooks?.onPhase?.("making the video");
+                    videoPath = await onGameClock(filePath, marks.map((m: Mark): Mark => ({ ...m, wallMs: Math.max(0, m.wallMs - startedAt) })));
+                }
             }
         }
         const scores: number[] = episodes.map((e: EpisodeResult): number => e.score);
@@ -404,7 +427,7 @@ export class Player {
         };
     }
 
-    private async episode(options: PlayOptions, episode: number, seed: number | undefined, allEngineMs: number[]): Promise<EpisodeResult> {
+    private async episode(options: PlayOptions, episode: number, seed: number | undefined, allEngineMs: number[], marks?: Mark[]): Promise<EpisodeResult> {
         const { game, profile } = options;
         const extractor: Extractor = new Extractor(profile.extractor, seed);
         const askWhen: Predicate | undefined = profile.askWhen ? new Predicate(profile.askWhen, ["state"], seed) : undefined;
@@ -435,8 +458,15 @@ export class Player {
         const actionCounts: Record<string, number> = {};
         const window: unknown[] = [];
         const windowInfo: WindowFrameInfo[] = [];
+        const setbackWatch: SetbackWatch | undefined =
+            options.collect && profile.setbackWhen && profile.setbackWhen !== NO_SETBACKS ? new SetbackWatch(profile.setbackWhen, seed) : undefined;
+        const setbacks: SetbackMoment[] = [];
+        let setbackCount: number = 0;
         const firstSeen: Map<string, { atMs: number; example: Record<string, unknown> }> = new Map();
         let gameMs: number = 0;
+        /** The game time filmed so far, the episodes before this one and the way in with it. */
+        let filmedMs: number = marks?.[marks.length - 1]?.gameMs ?? 0;
+        marks?.push({ wallMs: Date.now(), gameMs: filmedMs });
         /** Wall time the game may have reached by now at its own speed (WATCH). */
         let dueAt: number = Date.now();
         /** REALTIME: the page's clock at the start, and the wall time of the last observation (a tick is timed from it). */
@@ -525,7 +555,36 @@ export class Player {
             const reading: ScoreReading = game.score.expression
                 ? overOf(game, result.score ?? {}, state)
                 : { over: Boolean((state as { over?: unknown })?.over), score: numberOr((state as { score?: unknown })?.score, 0) };
+            // The game's end is its own evidence; a frame with no state says nothing.
+            if (setbackWatch && !reading.over && !isExtractorErrorState(state) && setbackWatch.began(state, result.raw, gameMs)) {
+                setbackCount++;
+                if (setbacks.length < MAX_SETBACK_MOMENTS) {
+                    setbacks.push({ atMs: gameMs, score: numberOr(reading.score, 0), state, before: leadingUp(ticks, gameMs), window: [...window], windowInfo: [...windowInfo] });
+                }
+            }
             return { raw: result.raw, reading, state, signature: stateSignature(state) };
+        };
+
+        /** The clock paused: one step of the page, kept to the game's own speed where it is watched. */
+        const advance: (request: StepRequest, ms: number) => Promise<StepResult> = async (request: StepRequest, ms: number): Promise<StepResult> => {
+            const result: StepResult = await this.browser.step(request);
+            gameMs += ms;
+            filmedMs += ms;
+            if (ms > 0) {
+                marks?.push({ wallMs: Date.now(), gameMs: filmedMs });
+            }
+            if (watch && ms > 0) {
+                // Not ahead of the game's own speed; behind it (a decision took longer) is not made up for later.
+                const target: number = dueAt + ms;
+                const now: number = Date.now();
+                if (target > now) {
+                    await sleep(target - now);
+                    dueAt = target;
+                } else {
+                    dueAt = now;
+                }
+            }
+            return result;
         };
 
         const step: (request: StepRequest) => Promise<StepResult> = async (request: StepRequest): Promise<StepResult> => {
@@ -552,21 +611,20 @@ export class Player {
                 }
                 return result;
             }
-            const result: StepResult = await this.browser.step(request);
             const advanced: number = request.advanceMs ?? 0;
-            gameMs += advanced;
-            if (watch && advanced > 0) {
-                // Not ahead of the game's own speed; behind it (a decision took longer) is not made up for later.
-                const target: number = dueAt + advanced;
-                const now: number = Date.now();
-                if (target > now) {
-                    await sleep(target - now);
-                    dueAt = target;
-                } else {
-                    dueAt = now;
-                }
+            if (!watch || game.android || advanced <= SEEN_MS) {
+                return advance(request, advanced);
             }
-            return result;
+            // Watched, the frames between two decisions are seen too: the same time in short parts, the input in the first.
+            const first: StepResult = await advance({ ...request, advanceMs: SEEN_MS, observe: false }, SEEN_MS);
+            let pageError: string | undefined = first.pageError;
+            let left: number = advanced - SEEN_MS;
+            for (; left > SEEN_MS; left -= SEEN_MS) {
+                pageError ??= (await advance({ advanceMs: SEEN_MS, observe: false }, SEEN_MS)).pageError;
+            }
+            const last: StepResult = await advance({ advanceMs: left, ...(request.observe !== undefined ? { observe: request.observe } : {}) }, left);
+            pageError ??= last.pageError;
+            return { ...last, ...(pageError ? { pageError } : {}) };
         };
 
         /** Simulated lag: inputs decided but not landed yet, in the order they land (game time). */
@@ -696,6 +754,7 @@ export class Player {
                     ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                     ...(action.click ? { click: action.click } : {}),
                     ...(action.swipe ? { swipe: action.swipe } : {}),
+                    ...(action.clickOn ? { clickOn: action.clickOn, ifShown: true } : {}),
                     advanceMs: 0,
                     observe: false,
                 });
@@ -956,6 +1015,7 @@ export class Player {
                         ...(action.click && answer ? { click: action.click } : {}),
                         // A swipe as a click: only when just decided.
                         ...(action.swipe && answer ? { swipe: action.swipe } : {}),
+                        ...(action.clickOn && answer ? { clickOn: action.clickOn, ifShown: true } : {}),
                     };
                     pointerHeld = !!action.pointer;
                 }
@@ -1035,6 +1095,7 @@ export class Player {
             finalReading: current.reading,
             ...(endScreenshot ? { endScreenshot } : {}),
             ...(options.collect && over ? { failureWindow: [...window], failureInfo: [...windowInfo] } : {}),
+            ...(setbackWatch ? { setbacks: { count: setbackCount, ...(setbackWatch.error !== undefined ? { error: setbackWatch.error } : {}), moments: setbacks } } : {}),
             ...(novel ? { novel } : {}),
             ...(stopped ? { stopped: true } : {}),
         };

@@ -8,8 +8,9 @@ clock — nothing knows a game (the module keeps its name, `improve`: it makes t
 
 ## The way in first
 
+A game added without its how to play has the trainer write it once the way in is found (goal-writer.ts, adding-games.md).
 A game the person added (the user library alone) whose start was not found by the trainer (`startFound`) is first got
-into: `Improver.wayIn` runs the StartFinder (docs/claude-md/adding-games.md, "The way in") and saves the start it found,
+into: `readyGame` (src/train/ready.ts), which every training passes, the first one too (`trainFor`), runs the StartFinder (docs/claude-md/adding-games.md, "The way in") and saves the start it found,
 then the check or the training goes on with it. A built-in game, or one whose start was found, is taken as it is.
 
 ## Nothing to check yet, or something (`nothingToCheck`)

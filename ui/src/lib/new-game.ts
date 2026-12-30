@@ -4,10 +4,11 @@ import type { Engine } from "@/lib/api";
 
 export interface Box { x: number; y: number; width: number; height: number }
 export interface Point { x: number; y: number }
-export interface Input { press?: string[]; click?: true | Point; waitMs?: number; advanceMs?: number }
+export interface Input { press?: string[]; click?: true | Point; clickOn?: string; waitMs?: number; advanceMs?: number }
 interface Drawn { context?: string | null; selector?: string | null; box?: Box | null }
 export interface Probe { title?: string; suggested: string; engines: string[]; canvases: Drawn[]; body?: Box | null; viewport?: { width: number; height: number } }
-export interface Reader { adapter: string; read: string; format: string; score?: string; start?: Input[]; goal?: string; notes?: string; samples: unknown[] }
+/** `url`: the address the reader reads the game at, when it opens its state only with an option added to it (`?test`). */
+export interface Reader { url?: string; adapter: string; read: string; format: string; score?: string; start?: Input[]; goal?: string; notes?: string; samples: unknown[] }
 export interface Apk { upload: string; package: string; activity?: string; label?: string; abis: string[]; runsHere: boolean; abi: string; unity?: boolean }
 
 /** The canvas the game is most likely on: the largest one. */
@@ -19,7 +20,7 @@ export function verdictOf(p: Probe): { ok: boolean; text: string } {
         phaser: "A Phaser game. Its own objects are read at every step.",
         pixi: "A PixiJS game. The objects it shows are read at every step.",
         cocos: "A Cocos game. Its scene is read at every step.",
-        three: "A Three.js game. Its 3D scene and the text over it are read at every step. Its own state is sharper: let the trainer read the game's code.",
+        three: "A Three.js game. Its 3D scene and the text over it are read at every step. Its own state is sharper.",
         canvas2d: "Drawn on a 2D canvas. What it draws is read at every step.",
     };
     if (drawn[p.suggested]) {
@@ -29,10 +30,10 @@ export function verdictOf(p: Probe): { ok: boolean; text: string } {
     const by: string = p.engines.length ? ` by ${p.engines.join(", ")}` : "";
     const webgl: boolean = main ? /webgl/i.test(main.context ?? "") : p.canvases.some((c) => /webgl/i.test(c.context ?? ""));
     if (p.suggested === "pixels") {
-        return { ok: true, text: `${webgl ? `Drawn with WebGL${by}` : "Drawn on a canvas that cannot be read directly"}. It can be read by its pixels, which is less exact. Better, let the trainer read the game's code.` };
+        return { ok: true, text: `${webgl ? `Drawn with WebGL${by}` : "Drawn on a canvas that cannot be read directly"}. It can be read by its pixels, which is less exact than its code.` };
     }
     if (webgl) {
-        return { ok: false, text: `Drawn with WebGL${by}, which this app does not read directly. Let the trainer read the game's code.` };
+        return { ok: false, text: `Drawn with WebGL${by}, which this app does not read directly: only its code can tell where things are.` };
     }
     return { ok: false, text: p.canvases.length ? "Nothing was drawn while the page was looked at. The game may need a click to load." : "No game was found on this page. It may sit in a frame from another site: open the frame's own address instead." };
 }
@@ -83,7 +84,7 @@ export function definitionOf(d: Draft, from: { probe: Probe | null; reader: Read
     const start: Input[] = from.found ?? (d.start === "key" ? [{ press: [d.key], advanceMs: 500 }] : d.start === "click" && d.click ? [{ click: d.click, advanceMs: 500 }] : []);
     const target = probe && targetOf(probe);
     return {
-        ...shared, url: d.url.trim(),
+        ...shared, url: reader?.url ?? d.url.trim(),
         perception: reader ? { adapter: reader.adapter, read: reader.read, format: reader.format } : { adapter: probe!.suggested },
         ...(probe?.viewport ? { viewport: { width: probe.viewport.width, height: probe.viewport.height } } : {}),
         ...(target?.selector ? { clickTarget: target.selector } : {}),

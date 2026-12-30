@@ -346,7 +346,7 @@ describe("EdgeTester", () => {
             const base: Profile = fakeProfile({ teacher: "function teach() { return 'FLAP'; }", ...(askWhen ? { askWhen } : {}) });
             const flapping: Profile = { ...base, actions: [{ id: "NOOP", description: "nothing" }, { id: "FLAP", description: "flap", click: true }] };
             await test(trainer({ plan: { cases: [{ id: "crash", title: "Runs into it", script: CRASH, seconds: 5 }] } }), { profile: flapping });
-            return (TestedGame.games.find((g: TestedGame): boolean => g.sent.length > 2) as TestedGame).sent.slice(0, 5);
+            return (TestedGame.games.find((g: TestedGame): boolean => g.sent.length > 2) as TestedGame).sent.filter((s: StepRequest): boolean => !s.settle).slice(0, 5);
         };
         expect((await clicks()).map((s: StepRequest): unknown => s.click)).toEqual([true, true, true, true, true]);
         // Only the first frame, which has no decision before it, is asked about.

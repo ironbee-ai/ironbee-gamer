@@ -12,6 +12,9 @@ import { GameTool, OpenRequest, OpenResult, ProbeResult, SpriteCropsResult, Step
 
 const CALL_TIMEOUT_MS: number = 90_000;
 
+/** A page that was slow or cut off, not one that is wrong: the same address may answer the next time. */
+const DID_NOT_COME: RegExp = /daemon at \S+ timed out|page\.goto: Timeout|net::ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET|ADDRESS|NAME|EMPTY|HTTP2|QUIC)/;
+
 export class DevtoolsError extends Error {
     constructor(
         message: string,
@@ -98,8 +101,16 @@ export class DevtoolsClient implements GameBrowser {
         return body.toolOutput as T;
     }
 
-    open(request: OpenRequest): Promise<OpenResult> {
-        return this.call<OpenResult>(GameTool.OPEN, request);
+    /** Opens the game; a page that did not come is asked for once more: one slow load must not lose the run that needs it. */
+    async open(request: OpenRequest): Promise<OpenResult> {
+        try {
+            return await this.call<OpenResult>(GameTool.OPEN, request);
+        } catch (err: unknown) {
+            if (!(err instanceof DevtoolsError) || !DID_NOT_COME.test(err.message)) {
+                throw err;
+            }
+            return this.call<OpenResult>(GameTool.OPEN, request);
+        }
     }
 
     step(request: StepRequest): Promise<StepResult> {

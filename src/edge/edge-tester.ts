@@ -580,10 +580,15 @@ export class EdgeTester {
         };
         let browser: GameBrowser | undefined;
         let recording: boolean = false;
+        // A page's files come in real time while its game time runs faster: a picture waits for them. An Android game has its own.
+        const loadsInRealTime: boolean = openRequest(game, { seed }).android === undefined;
         const marks: Mark[] = [];
         const shoot: (label: string) => Promise<void> = async (label: string): Promise<void> => {
             if (!browser || !folder || !dir || out.shots.length >= MAX_SHOTS) {
                 return;
+            }
+            if (loadsInRealTime) {
+                await browser.step({ settle: true, observe: false }).catch((): undefined => undefined);
             }
             const file: string | undefined = await browser.screenshot(folder, `shot-${out.shots.length + 1}`).catch((): undefined => undefined);
             if (file) {

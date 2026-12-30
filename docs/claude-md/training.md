@@ -102,7 +102,10 @@ plan is played. The paused floor applies as for `--realtime`.
 version is measured on them at the start and a candidate that beats it on the training seeds is played
 on them too — kept only if it plays them no more than 1 % worse (`UNSEEN_TOLERANCE`, of the best's mean:
 a point on one seed is noise — a candidate playing 1266 against 494 was turned away for 859.0 against
-859.3 there, 35 against 36 on one seed; a best of 0 allows nothing worse). Nothing of those games reaches
+859.3 there, 35 against 36 on one seed; a best of 0 allows nothing worse). Before one is turned away for it, the best
+plays them once more (`unseenAgain`): the same scores, and it is; others — a game that does not replay —, and the
+candidate plays them again too, both judged on all their games (a bike's better version, half the falls, was turned
+away on three games by luck, 2026-12-30). Nothing of those games reaches
 the tuner (no windows, no screens: `scoreOn`); a rejected candidate's history note says why ("… it played
 X against Y (more than 1 % worse) — rules fitted to these games rather than to the game"). The floor: random play (`RandomPlayer`, a seeded random action a decision) on
 the training seeds, measured for the starting version and again for each version kept, with its own
@@ -126,7 +129,7 @@ failure window), and training stops once the best version's mean reaches it.
    stray click), screenshot, then sample 24 raw inputs 250 ms apart with blind pokes (click, Space,
    arrows) and a second screenshot (`screenshot-play.png`). A sample summary (`watching` + `blindPlay`;
    canvas2d: a sprite catalog + crops; Phaser: object kinds + dumps) goes into the work dir and the
-   library's `samples/`, and the setup prompt asks for `{ extractor, actions, notes, tickMs }`. v1 =
+   library's `samples/`, and the setup prompt asks for `{ extractor, actions, notes, tickMs, setbackWhen }`. v1 =
    generic instructions + the notes (`origin: setup`), its tickMs rounded and clamped to 32–500 (the paused clock's shortest tick,
    docs/claude-md/playing.md, to half a second: a shorter one is not played with the clock paused). The
    extractor must run on at least one sample. With the rules deciding (`teacher` asked for too), the teacher
@@ -140,11 +143,29 @@ failure window), and training stops once the best version's mean reaches it.
    (`v<N>`, `it<i>`, `…-paused`; no spaces, as the UI serves a run's files by a path pattern), each named
    for its game's seed (`episode-1-seed<S>-end-…`): the screenshot tool names a file only to the second,
    and games played at once ending in the same second overwrote one another's.
+   Then the best version is played **deciding more often** (`decidesMoreOften`, `finerTick`): its tick halved in whole
+   frames, 32 ms at least, nothing else changed, and halved again while that plays better; saved as a version of its own
+   when it beats the best on the training seeds and holds on the unseen ones. A decision's keys are held for the whole
+   tick, so a long tick can only correct too much and too late, whatever the rules say: a bike leaned left and right on a
+   straight road at 64 ms (measured 2026-12-30), and no score told the tuner why. Only with the clock paused, the rules
+   deciding, `decideOn: tick` and iterations to train. Both prompts say what a tick does to control (`FINE_CONTROL`).
+   **Setbacks** (src/play/setbacks.ts, `Profile.setbackWhen`): what goes wrong while the game goes on (a fall, a life
+   lost, a hit). Failure windows came only from games that ended, so a game that puts its player back on its feet showed
+   the tuner none: a bike that rode into oncoming cars trained with "0 failures" (measured 2026-12-30), and no rule was
+   ever written for it. `setbackWhen` is an expression over `state` and `raw`: true while one happens, or a number that
+   goes up with each; `"false"` where every mistake ends the game. Nothing in the code says what a setback is in a game:
+   the trainer writes it from the game's own data, with the setup's reply, or once before the measuring for a version
+   that has none (`findSetbacks`, `setbacks-prompt.md` / `setbacks-reply.txt` in the work dir; no usable answer: trained
+   without), and the tuner may correct it (one that does not compile leaves the best's). Watched only while collecting:
+   those within 1.5 s are one, all are counted (`setbacks N` in the log), the first 3 of a game are kept with the
+   decisions up to 4 s before and the raw frames, and 6 of an evaluation are shown to the tuner and saved as windows
+   (`v<N>-seed<S>-setback<K>`). A window is 70 frames or 4 s, whichever is more. They are evidence, not the measure: a
+   version is still kept by its score.
 3. **Tune**: the tune prompt carries the best version and its evidence (last 25 decisions per episode,
-   ~6 samples, extractor errors and invalid answers each with the first error, end-screen paths, novel sprites with crops), the
+   ~6 samples, its setbacks with what led to them, extractor errors and invalid answers each with the first error, end-screen paths, novel sprites with crops), the
    latest rejected candidate and why it was not kept, the history, the windows and the existing tests.
    The reply (`analysis, instructions,
-   extractor, actions, decideOn, tickMs, maxHoldMs, askWhen, newTests`) must validate and compile (its
+   extractor, actions, decideOn, tickMs, maxHoldMs, askWhen, setbackWhen, newTests`) must validate and compile (its
    tickMs rounded and clamped as the setup's: a 40.4 or a 16 is no reason to fail an iteration — a candidate that
    names none takes the best's, as it is played with the clock paused, so one kept from a 16 ms version says 32; the
    prompts give the floor and why); every
@@ -216,9 +237,10 @@ engine and a shared library). The dialog says so. Checked live 2026-10-06 (codex
 picture of its work directory read and answered in 13 s; the page reader on a 2D-canvas game written and checked on
 the page in under 2 min.
 
-As the Claude Code CLI (src/train/claude.ts): `claude -p --output-format stream-json --verbose --model <m>
+As the Claude Code CLI (src/train/claude.ts): `claude -p --output-format stream-json --verbose --include-partial-messages --model <m>
 [--effort <level>] --tools Read --allowedTools Read(//<workDir>/**) --strict-mcp-config --no-session-persistence`,
-prompt on stdin, cwd = the work dir, environment = `childEnv()`. Its answer is the text of every
+prompt on stdin, cwd = the work dir, environment = `childEnv()`. Its stream says something every second or two, thinking
+too; silent for `TRAINER_SILENCE_MS` (4 min), its connection is dead: the call is stopped and asked once more. Its answer is the text of every
 assistant message after its last tool call, joined (`finalReply`): a long answer (an extractor and a
 teacher that searches) is cut at the model's output limit and goes on in the next message, and the
 CLI's final `result` held only that tail. The JSON in it (`parseJsonObject`) is the largest top-level

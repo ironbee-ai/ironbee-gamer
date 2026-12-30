@@ -34,7 +34,7 @@ import { DecisionRecord, EpisodeResult, Pace, PlayResult, TickEvent } from "../p
 import { Distiller, DistillOptions, DistillResult, TeacherKind } from "../distill/distiller";
 import { RulesTeacher } from "../distill/teacher";
 import { askTrainer, trainerHealth } from "../train/trainer-cli";
-import { FindStartOptions, FoundStart, StartFinder } from "../reader/start-finder";
+import { FoundStart, StartFinder } from "../reader/start-finder";
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
 import { checkpointFor, checkpointProfileVersion, checkpointsToServe, currentCheckpoints, LayaServers, LayaSetup } from "../distill/laya-play";
 import { checkLayaPython, LayaCheckpoint, layaCheckpoints, layaPortLockFile, layaScriptsDir, LayaServerHandle, refuseHeldLayaPort, startLayaServer } from "../distill/laya-runtime";
@@ -49,6 +49,7 @@ import { measureVersion } from "../run/measure";
 import { customScriptOf, playGame } from "../run/play";
 import { RunKind, RunRecord, RunStatus, RunStore } from "../run/runs";
 import { startUiServer, UiServerHandle } from "../server/ui-server";
+import { gameLooks } from "../train/ready";
 import { trainFor, TrainForResult } from "../train/train-for";
 import { Decider, Trainer, TrainOptions, TrainResult } from "../train/trainer";
 
@@ -398,6 +399,7 @@ async function trainUnchecked(config: GamerConfig, lib: Library, game: GameDefin
         const result: TrainForResult = await trainFor(
             {
                 library: lib,
+                ...gameLooks({ openBrowser, ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal) }),
                 train: (o: TrainOptions): Promise<TrainResult> => new Trainer({ library: lib, engine, openBrowser, trainer: config.trainer }).train(o),
                 distill: (o: DistillOptions): Promise<DistillResult> =>
                     new Distiller({
@@ -566,8 +568,7 @@ async function trainChecked(config: GamerConfig, lib: Library, game: GameDefinit
                     openBrowser,
                     python: config.layaRuntime.python,
                 }).distill(o),
-            findStart: (o: FindStartOptions): Promise<FoundStart> =>
-                new StartFinder({ openBrowser, ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal) }).find(o),
+            ...gameLooks({ openBrowser, ask: (prompt: string, dir: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, dir, signal) }),
             distillDefaults: distillBase(config, game, undefined),
         }).improve({
             gameId: game.id,
@@ -1245,12 +1246,12 @@ deviceCommand
     .command("add")
     .description("Adds an Android game to the library from its APK: played on the game emulator, read by its screen, scored from its state")
     .argument("<apk>", "the game's APK (one file: an app split into several APKs is not taken)")
-    .requiredOption("--goal <text>", "how the game is played, in its own words: the controls, the aim, what ends a game")
+    .option("--goal <text>", "how the game is played, in its own words: the controls, the aim, what ends a game (left out: the trainer writes it at the first training)")
     .option("--id <id>", "the game's id in the library (default: from its name)")
     .option("--name <name>", "the game's name (default: the app's own)")
     .option("--score-label <text>", "what the score counts", "score")
     .option("--seconds <n>", "game time of a game", int("seconds", 5, 3_600), 60)
-    .action(async (apk: string, opts: { goal: string; id?: string; name?: string; scoreLabel: string; seconds: number }): Promise<void> => {
+    .action(async (apk: string, opts: { goal?: string; id?: string; name?: string; scoreLabel: string; seconds: number }): Promise<void> => {
         const sdk: AndroidSdk = requireSdk();
         const file: string = path.resolve(apk);
         const info: ApkInfo = await readApk(sdk, file);
@@ -1269,7 +1270,7 @@ deviceCommand
             name,
             url: `android-app://${info.package}`,
             android: { apk: apkName, ...(info.activity ? { activity: info.activity } : {}) },
-            goal: opts.goal,
+            goal: opts.goal ?? "",
             // A Unity (IL2CPP) game is read by its own objects; any other by its screen.
             perception: info.unity ? { adapter: Perception.UNITY } : { adapter: Perception.PIXELS, grid: { width: 48 } },
             bootMs: info.unity ? 6_000 : 3_000,

@@ -85,7 +85,7 @@ describe("Improver", (): void => {
         return dir;
     }
 
-    function improver(browser: () => FakeGame = (): FakeGame => new FakeGame(), port: number = 1, findStart?: ImproveDeps["findStart"]): Improver {
+    function improver(browser: () => FakeGame = (): FakeGame => new FakeGame(), port: number = 1, findStart?: ImproveDeps["findStart"], writeGoal?: ImproveDeps["writeGoal"]): Improver {
         const engines: ImproveEngines = {
             engineFor: async (kind: EngineKind, version: number | undefined): Promise<{ engine: DecisionEngine; profileVersion: number }> => {
                 const v: number = version ?? (library.activeVersion("fake-runner") as number);
@@ -127,6 +127,7 @@ describe("Improver", (): void => {
                 return { checkpoint: checkpoint(9), teacher: "rules v1", profileVersion: options.profileVersion as number } as DistillResult;
             },
             ...(findStart ? { findStart } : {}),
+            ...(writeGoal ? { writeGoal } : {}),
             distillDefaults: { teacher: "rules" as never, minRows: 100, gameSeconds: 5, parallel: 1, epochs: 1, port },
         });
     }
@@ -166,6 +167,39 @@ describe("Improver", (): void => {
                 return found;
             }).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work") });
             expect(asked).toBe(0);
+        });
+    });
+
+    describe("how the game is played", (): void => {
+        const run = async (writeGoal: ImproveDeps["writeGoal"], log: string[] = []): Promise<void> => {
+            checkpoint(0);
+            await improver(undefined, 1, undefined, writeGoal).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work"), hooks: { onLog: (l: string): void => void log.push(l) } });
+        };
+
+        it("is written and saved for a game added without it", async (): Promise<void> => {
+            library.saveGame({ ...fakeGameDefinition(), goal: "" });
+            const log: string[] = [];
+            await run(async (): Promise<string> => "Space jumps.", log);
+            expect(library.game("fake-runner").goal).toBe("Space jumps.");
+            expect(log).toContain("how it is played: Space jumps.");
+        });
+
+        it("is left as the person wrote it", async (): Promise<void> => {
+            const written: string = library.game("fake-runner").goal;
+            let asked: number = 0;
+            await run(async (): Promise<string> => `${++asked}`);
+            expect(asked).toBe(0);
+            expect(library.game("fake-runner").goal).toBe(written);
+        });
+
+        it("not found, is said, and the training goes on", async (): Promise<void> => {
+            library.saveGame({ ...fakeGameDefinition(), goal: "" });
+            const log: string[] = [];
+            await run(async (): Promise<string> => {
+                throw new Error("no answer");
+            }, log);
+            expect(library.game("fake-runner").goal).toBe("");
+            expect(log.join("\n")).toMatch(/not known yet \(no answer\)/);
         });
     });
 

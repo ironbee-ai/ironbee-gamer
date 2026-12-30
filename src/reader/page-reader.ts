@@ -6,8 +6,10 @@
  * for one it does.
  *
  * It is written from the page's code: the scripts the page loaded (downloaded into the work
- * directory; engine builds too big to read are left out and named), its inline scripts, the
- * globals its own code added, a screenshot. Then it is checked on the page itself as the added game
+ * directory; of a build too big to read whole, the parts that are the game's (bundle.ts), engine
+ * builds left out and named), its inline scripts, the globals its own code added, the options it reads
+ * from the page's address, a screenshot. A game that opens its state only with such an option (?test) is
+ * read, and added, at that address. Then it is checked on the page itself as the added game
  * will be played — the clock frozen, the boot it is saved with (PROBE_BOOT_MS), the start the trainer
  * found (if any) sent as a start is (inputSteps), its clicks landing where the added game's will
  * (clickTargetFor) —: every reading must be a plain JSON object, without throwing, and stay small,
@@ -24,19 +26,21 @@ import { InputStep, Perception } from "../game/types";
 import { validateGame } from "../game/validate";
 import { inputSteps } from "../play/rounds";
 import { parseJsonObject, TrainerError } from "../train/claude";
+import { addressOptions, CodePart, Found, gameCode, GameCode, globalsSet, isLibraryFile, layOut, MAX_GAME_CHARS } from "./bundle";
 
 import { lookup, LookupAddress, LookupOptions } from "dns";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { BlockList, isIP } from "net";
 import path from "path";
 
 import { Agent, fetch as undiciFetch } from "undici";
 
-/** A script bigger than this is an engine or library build, not the game's own code: left out. */
-const MAX_SCRIPT_CHARS: number = 600_000;
-/** The most of a script that is read: MAX_SCRIPT_CHARS as UTF-8 (3 bytes a character at most); a download stops past it. */
-const MAX_SCRIPT_BYTES: number = 3 * MAX_SCRIPT_CHARS;
-const MAX_SCRIPTS: number = 25;
+/** A script bigger than this is a build with an engine in it: the game's own parts of it are read (bundle.ts), if it has any. */
+const MAX_SCRIPT_CHARS: number = MAX_GAME_CHARS;
+/** The most of a script that is downloaded: an engine and a game in one file are a few megabytes; what is bigger holds data. */
+const MAX_SCRIPT_BYTES: number = 12_000_000;
+/** A page of more scripts gives its last ones: engines and libraries are loaded first, the game that uses them after. */
+const MAX_SCRIPTS: number = 80;
 const MAX_REDIRECTS: number = 5;
 const FETCH_TIMEOUT_MS: number = 15_000;
 /** A reading bigger than this is a dump, not a state (and too long for a small model to read). */
@@ -69,6 +73,8 @@ export interface PageReaderOptions {
 }
 
 export interface ReaderProposal {
+    /** The address the reader was checked at, when it is not the one given: the page's own option that opens its state added (`?test`). */
+    url?: string;
     /** The page expression that reads the game's state. */
     read: string;
     /** What it returns, in words (for whoever writes the player's rules). */
@@ -96,9 +102,13 @@ interface Check {
     problem?: string;
     samples: unknown[];
     scores: unknown[];
+    /** The start led to another page (a menu that is a page of its own): that page. */
+    landed?: ProbeResult;
 }
 
 interface Reply {
+    /** Options added to the page's address ("debug&skip"), each one the page's code reads. */
+    query?: string;
     read: string;
     format: string;
     score?: string;
@@ -106,6 +116,15 @@ interface Reply {
     goal?: string;
     notes?: string;
 }
+
+/** What page.json tells of the page's code: the trainer's to read, and what a reply's `query` may name. */
+interface CodeFacts {
+    addressOptions: Found[];
+    globalsSet: Found[];
+}
+
+/** An option's value in an address: letters, digits and a few marks, nothing that adds another. */
+const OPTION: RegExp = /^([\w-]{1,40})(?:=([\w.-]{0,40}))?$/;
 
 /** The goal the reader may propose: a few sentences, not an essay (what is over is cut at a sentence's end where there is one). */
 const MAX_GOAL_CHARS: number = 600;
@@ -352,6 +371,16 @@ export function clickTargetFor(probe: ProbeResult): string | undefined {
     return body && body.width > 0 && body.height > 0 ? "body" : undefined;
 }
 
+/** The address with `query`'s options added to those it has. */
+export function addressWith(url: string, query: string | undefined): string {
+    if (!query) {
+        return url;
+    }
+    const at: URL = new URL(url);
+    at.search = at.search.length > 1 ? `${at.search}&${query}` : `?${query}`;
+    return at.href;
+}
+
 /** A file name for a downloaded script: its order and its own name, nothing a path could escape with. */
 function scriptFile(index: number, url: string): string {
     let base: string = "script.js";
@@ -364,7 +393,7 @@ function scriptFile(index: number, url: string): string {
     return `${String(index).padStart(2, "0")}-${base.endsWith(".js") || base.endsWith(".mjs") ? base : `${base}.js`}`;
 }
 
-export function readerPrompt(input: { url: string; probe: ProbeResult; files: Array<{ path: string; what: string }>; phaser: boolean; three?: boolean }): string {
+export function readerPrompt(input: { url: string; probe: ProbeResult; files: Array<{ path: string; what: string }>; phaser: boolean; three?: boolean; options?: string[] }): string {
     const { probe } = input;
     return `You are writing the perception for an automated player of a browser game: ONE JavaScript expression, evaluated in the game's page before every decision, that returns the game's current state as plain JSON.
 
@@ -374,16 +403,40 @@ Canvases: ${JSON.stringify(probe.canvases.map((c: ProbeResult["canvases"][number
 Files for you to Read (in the current directory):
 ${input.files.map((f: { path: string; what: string }): string => `  - ${f.path}: ${f.what}`).join("\n")}
 
-Find where the game keeps its state — a global game object, the current scene or level, an engine's scene graph reachable from a global — and write:
+Find where the game keeps its state — a global game object, the current scene or level, an engine's scene graph reachable from a global (page.json's "globalsSet" shows the code that sets each page global, and when) — and write:
 - "read": ONE expression (an arrow function called at once, (() => { ... })(), is fine) evaluated in the page with no arguments. It returns a small plain JSON object (no functions, no cycles, no DOM nodes; well under 5000 characters): what a player sees and needs in order to play — what the player controls, the things that matter around it (kind, position, size, velocity where the code knows it), the score, whether the game is over, and which screen is shown (menu, playing, game over). Use the game's own units and say which way the axes run. It must never throw: before the game is running (still loading, on a menu) return { playing: false, screen: "<which>" }. It only reads: it must not change the game.
 - "format": the shape of what it returns, in one or two sentences, for the one who writes the player's rules from it.
-- "score": ONE expression returning { over: <boolean>, score: <number> } for the game in play — that object at every reading, never null or a bare number —, when the page keeps a score and a game-over state; null if you cannot tell.
-- "start": what a player does to begin a game, if the code says (a key the menu waits for, a button to click), as input steps: [{"press": ["Space"], "advanceMs": 500}] or [{"click": {"x": 0.5, "y": 0.6}, "advanceMs": 500}] (x, y: fractions of the page's largest canvas, where the clicks land — of the page body when it has none) — [] when it starts by itself, null when you cannot tell.
+- "score": ONE expression returning { over: <boolean>, score: <number> } for the game in play — that object at every reading, never null or a bare number —, when the page keeps a score and a game-over state; null if you cannot tell. It is what every version of the player is measured by, over about a minute of play, so a better minute must read higher: where the game's own count moves only a few times in that time (laps, checkpoints, levels, rounds), add how far the player is towards its next step, as a fraction from 0 to under 1, when the code knows it. It never falls because of play that went well.
+- "start": what a player does to begin a game (when it is played on another page this one leads to, the steps that lead there), if the code says (a key the menu waits for, a button to click), as input steps: [{"press": ["Space"], "advanceMs": 500}] or [{"click": {"x": 0.5, "y": 0.6}, "advanceMs": 500}] (x, y: fractions of the page's largest canvas, where the clicks land — of the page body when it has none), or, for a button that is a page element (an HTML menu), [{"clickOn": "#play", "advanceMs": 1000}] (a CSS selector that finds it, taken from the code or the page), or [{"waitMs": 3000, "advanceMs": 1000}] for what loads — as many steps as the way into play takes, menus and loading screens included; [] when it starts by itself, null when you cannot tell.
 - "goal": how the game is played, as its player would be told, in two or three plain sentences: the controls (which keys or clicks do what), the aim, and what ends a game. Use the page's own words where it has them (page.json's "text", its menus and messages in the code), and what the code does where it has none. It names no strategy — only the game's rules. null if you cannot tell.
-- "notes": what you found, two or three sentences.
+${input.options?.length ? `- "query": the page's code reads options from its address (${input.options.join(", ")}; page.json's "addressOptions" shows the code around each). When the game's state cannot be reached from the page otherwise and one of them opens it (a test or debug option that sets a global), name it here, and "read" is written for the page with it; add one that skips an intro or a splash too, if there is one. Several are joined with "&". Only options you have seen the code of, and none that changes how the game is played, its rules, its difficulty or its score. null when none is needed.\n` : ""}- "notes": what you found, two or three sentences.
 ${input.phaser ? "\nThis page is a Phaser game, and this app installs a helper before the page runs: window.__ibgamer.phaser.game() returns the Phaser game instance (Phaser 2 or 3), even when the page keeps it in a closure. Start from it when the game is not a global.\n" : ""}${input.three ? `\n${THREE_HELPER}\n` : ""}
 Reply with ONLY a JSON object, no prose, no code fence:
-{"read": "...", "format": "...", "score": "..." | null, "start": [...] | null, "goal": "..." | null, "notes": "..."}`;
+{"read": "...", "format": "...", "score": "..." | null, "start": [...] | null, "goal": "..." | null, ${input.options?.length ? '"query": "..." | null, ' : ""}"notes": "..."}`;
+}
+
+/** Where the code of a game's page goes when its menu is another page (under the work directory). */
+const GAME_PAGE_DIR: string = "game-page";
+
+/** Whether two addresses are one page: the same but for its options and its anchor. */
+function samePage(a: string, b: string): boolean {
+    const page: (url: string) => string = (url: string): string => {
+        try {
+            const u: URL = new URL(url);
+            return `${u.origin}${u.pathname.replace(/\/index\.html?$/, "/")}`;
+        } catch {
+            return url;
+        }
+    };
+    return page(a) === page(b);
+}
+
+function landedNote(menuUrl: string, gameUrl: string, start: InputStep[] | undefined): string {
+    return `THE GAME IS ON ANOTHER PAGE. The page opened is its menu (${menuUrl}); the start ${JSON.stringify(start ?? [])} led to ${gameUrl}, where it is played. The files marked THE GAME'S PAGE are that page's: write "read", "score" and "goal" from them. The expressions are evaluated on both pages: on the menu, "read" returns { playing: false, screen: "menu" } and "score" { over: false, score: 0 }. "start" is still sent from the menu, and goes on until the game is played.`;
+}
+
+function isPhaserPage(probe: ProbeResult): boolean {
+    return probe.suggested === Adapter.PHASER || probe.engines.includes("Phaser");
 }
 
 /** A page Three.js runs on: it sets `__THREE__` as it loads, a module or bundled build too. */
@@ -407,13 +460,25 @@ function repairPrompt(previous: string, reply: Reply, check: Check): string {
     return `${previous}
 
 YOUR PREVIOUS READER FAILED ITS CHECK ON THE PAGE. It was:
-${JSON.stringify({ read: reply.read, score: reply.score ?? null, start: reply.start ?? null })}
+${JSON.stringify({ read: reply.read, score: reply.score ?? null, start: reply.start ?? null, ...(reply.query ? { query: reply.query } : {}) })}
 What went wrong: ${check.problem}
 What it returned over ${CHECK_STEPS} steps of ${CHECK_STEP_MS} ms of game time: ${JSON.stringify(check.samples).slice(0, 4_000)}
 Fix it (read the files again where you need to) and reply in the same JSON form.`;
 }
 
-function replyOf(text: string): Reply {
+/** How the game is played as a reply gives it, on one line and no longer than a goal is; nothing when it gives none. */
+export function goalOf(value: unknown): string | undefined {
+    if (typeof value !== "string" || !value.trim()) {
+        return undefined;
+    }
+    const goal: string = value.trim().replace(/\s+/g, " ");
+    const cut: string = goal.slice(0, MAX_GOAL_CHARS);
+    // Too long: up to the last sentence that fits, else as far as it goes.
+    return goal.length <= MAX_GOAL_CHARS ? goal : cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, 0)) || cut;
+}
+
+/** `options`: the names the page's code reads from its address; a query naming another is dropped, not guessed at. */
+function replyOf(text: string, options: string[] = []): Reply {
     const raw: Record<string, unknown> = parseJsonObject(text);
     if (typeof raw.read !== "string" || !raw.read.trim()) {
         throw new TrainerError("the reply has no read expression");
@@ -425,14 +490,18 @@ function replyOf(text: string): Reply {
     if (typeof raw.score === "string" && raw.score.trim()) {
         out.score = raw.score.trim();
     }
+    if (typeof raw.query === "string") {
+        const asked: string[] = raw.query.trim().replace(/^\?/, "").split("&").filter(Boolean);
+        if (asked.length && asked.every((o: string): boolean => options.includes(OPTION.exec(o)?.[1] ?? ""))) {
+            out.query = asked.join("&");
+        }
+    }
     if (typeof raw.notes === "string") {
         out.notes = raw.notes.trim();
     }
-    if (typeof raw.goal === "string" && raw.goal.trim()) {
-        const goal: string = raw.goal.trim().replace(/\s+/g, " ");
-        const cut: string = goal.slice(0, MAX_GOAL_CHARS);
-        // Too long: up to the last sentence that fits, else as far as it goes.
-        out.goal = goal.length <= MAX_GOAL_CHARS ? goal : cut.slice(0, Math.max(cut.lastIndexOf(". ") + 1, 0)) || cut;
+    const goal: string | undefined = goalOf(raw.goal);
+    if (goal) {
+        out.goal = goal;
     }
     if (Array.isArray(raw.start)) {
         // Checked the way a game definition's start is: a step it cannot use is dropped, not guessed at.
@@ -454,6 +523,22 @@ function replyOf(text: string): Reply {
     return out;
 }
 
+/** The game's parts of a build into files small enough to read one at a time, and what they hold as one entry. */
+function writeParts(dir: string, name: string, url: string, chars: number, game: GameCode): { path: string; what: string } {
+    const base: string = name.replace(/\.m?js$/, "");
+    const list: string[] = game.parts.map((p: CodePart): string => {
+        const file: string = `${base}.part-${String(p.at).padStart(2, "0")}.js`;
+        writeFileSync(path.join(dir, file), p.text);
+        return `${file}: ${p.words.join(", ")}`;
+    });
+    return {
+        path: `./scripts/${base}.part-NN.js`,
+        what:
+            `the page's script ${url}, a build of ${Math.round(chars / 1000)} KB with its engine in it, cut into ${game.of} parts in order (line breaks added); ` +
+            `the ${game.parts.length} that speak of a game are here, each with the words it uses and how often; the game's own code is mostly in the last ones, start there:\n      ${list.join("\n      ")}`,
+    };
+}
+
 /** The page's code into the work directory (`scripts/`, made when it is not there), and the list of files the trainer is told about. */
 export async function collectPageCode(
     probe: ProbeResult,
@@ -465,16 +550,16 @@ export async function collectPageCode(
     const fetchText: (url: string) => Promise<string> = download ?? ((url: string): Promise<string> => fetchScript(url, pageUrl));
     const files: Array<{ path: string; what: string }> = [];
     const skipped: string[] = [];
+    const code: string[] = [];
     let index: number = 0;
-    let downloads: number = 0;
-    for (const url of (probe.scripts ?? []).filter((u: string): boolean => /^https?:/.test(u))) {
+    const urls: string[] = (probe.scripts ?? []).filter((u: string): boolean => /^https?:/.test(u));
+    const early: number = Math.max(0, urls.length - MAX_SCRIPTS);
+    skipped.push(...urls.slice(0, early).map((u: string): string => `${u} (not downloaded: the page has ${urls.length} scripts, its last ${MAX_SCRIPTS} are here)`));
+    for (const url of urls.slice(early)) {
         const refusal: string | undefined = scriptRefusal(url, pageUrl);
         if (refusal) {
             skipped.push(`${url} (not downloaded: ${refusal})`);
             continue;
-        }
-        if (++downloads > MAX_SCRIPTS) {
-            break;
         }
         let text: string;
         try {
@@ -488,25 +573,41 @@ export async function collectPageCode(
             continue;
         }
         if (text.length > MAX_SCRIPT_CHARS) {
-            skipped.push(`${url} (${Math.round(text.length / 1000)} KB: an engine or library build)`);
+            // A bundled game is one build, its engine in it: the parts of it that are the game's.
+            const game: GameCode = isLibraryFile(url) ? { parts: [], of: 0 } : gameCode(text);
+            if (!game.parts.length) {
+                skipped.push(`${url} (${Math.round(text.length / 1000)} KB: an engine or library build)`);
+                continue;
+            }
+            code.push(text);
+            files.push(writeParts(path.join(workDir, "scripts"), scriptFile(++index, url), url, text.length, game));
             continue;
         }
+        code.push(text);
         const name: string = scriptFile(++index, url);
-        writeFileSync(path.join(workDir, "scripts", name), text);
+        writeFileSync(path.join(workDir, "scripts", name), layOut(text));
         files.push({ path: `./scripts/${name}`, what: `the page's script ${url}` });
     }
     for (const [i, text] of (probe.inlineScripts ?? []).entries()) {
         const name: string = `inline-${i + 1}.js`;
-        writeFileSync(path.join(workDir, "scripts", name), text);
+        writeFileSync(path.join(workDir, "scripts", name), layOut(text));
         files.push({ path: `./scripts/${name}`, what: "a script written into the page itself" });
+        code.push(text);
     }
+    const facts: CodeFacts = { addressOptions: code.flatMap(addressOptions), globalsSet: code.flatMap(globalsSet) };
     writeFileSync(
         path.join(workDir, "page.json"),
-        JSON.stringify({ url: probe.url, title: probe.title, canvases: probe.canvases, engines: probe.engines, globals: probe.globals ?? [], skipped, text: probe.bodyText }, null, 1)
+        JSON.stringify({ url: probe.url, title: probe.title, canvases: probe.canvases, engines: probe.engines, globals: probe.globals ?? [], ...facts, skipped, text: probe.bodyText }, null, 1)
     );
-    files.unshift({ path: "./page.json", what: "the page: its canvases, the engines found, the globals the page's own scripts added (name: kind), the scripts left out, and the first lines of the text it shows (\"text\": its own instructions, when it has them)" });
+    files.unshift({ path: "./page.json", what: "the page: its canvases, the engines found, the globals the page's own scripts added (name: kind), the page globals its code sets and the options it reads from the page's address (the code around each), the scripts left out, and the first lines of the text it shows (\"text\": its own instructions, when it has them)" });
     files.unshift({ path: "./screenshot.png", what: "the page after it loaded" });
     return files;
+}
+
+/** The names of the options the page's code reads from its address, as collectPageCode left them in page.json. */
+function addressOptionsIn(workDir: string): string[] {
+    const page: Partial<CodeFacts> = JSON.parse(readFileSync(path.join(workDir, "page.json"), "utf-8")) as Partial<CodeFacts>;
+    return [...new Set((page.addressOptions ?? []).map((o: Found): string => o.name))];
 }
 
 export class PageReaderWriter {
@@ -516,33 +617,61 @@ export class PageReaderWriter {
         mkdirSync(path.join(options.workDir, "scripts"), { recursive: true });
         options.onPhase?.("opening the page and collecting its code");
         const probe: ProbeResult = await this.look(options);
-        const phaser: boolean = probe.suggested === Adapter.PHASER || probe.engines.includes("Phaser");
-        const three: boolean = !phaser && isThreePage(probe);
+        let phaser: boolean = isPhaserPage(probe);
+        let three: boolean = !phaser && isThreePage(probe);
         const files: Array<{ path: string; what: string }> = await collectPageCode(probe, options.url, options.workDir, this.deps.fetchText);
         if (three && existsSync(path.join(options.workDir, THREE_SCENE_FILE))) {
             files.push({ path: `./${THREE_SCENE_FILE}`, what: "the Three.js helper's summary of the scene as the page first showed it (window.__ibgamer.three.dump())" });
         }
-        const adapters: Adapter[] = phaser ? [Adapter.PHASER] : three ? [Adapter.THREE] : [];
-        const prompt: string = readerPrompt({ url: options.url, probe, files, phaser, three });
+        const switches: string[] = addressOptionsIn(options.workDir);
+        const adapters: () => Adapter[] = (): Adapter[] => (phaser ? [Adapter.PHASER] : three ? [Adapter.THREE] : []);
+        let prompt: string = readerPrompt({ url: options.url, probe, files, phaser, three, options: switches });
         writeFileSync(path.join(options.workDir, "reader-prompt.md"), prompt);
 
         // A start's clicks land where the game's will once it is added (the wizard saves this target).
         const clickTarget: string | undefined = clickTargetFor(probe);
 
         options.onPhase?.("the trainer reads the page's code and writes a reader (a few minutes)");
-        let reply: Reply = replyOf(await this.deps.ask(prompt, options.workDir, options.signal));
+        let reply: Reply = replyOf(await this.deps.ask(prompt, options.workDir, options.signal), switches);
         options.onPhase?.("checking the reader on the page");
-        let check: Check = await this.check(reply, adapters, clickTarget, options);
+        let check: Check = await this.check(reply, adapters(), clickTarget, options, probe.url);
+        if (check.landed) {
+            // The game is on another page than its menu: its code is read too, and the reader written for both.
+            options.onPhase?.("the game is on another page: the trainer reads that page's code too (a few minutes)");
+            const game: ProbeResult = check.landed;
+            const more: Array<{ path: string; what: string }> = await collectPageCode(game, game.url, path.join(options.workDir, GAME_PAGE_DIR), this.deps.fetchText);
+            files.push(
+                ...more
+                    .filter((f: { path: string }): boolean => !f.path.endsWith("screenshot.png"))
+                    .map((f: { path: string; what: string }): { path: string; what: string } => ({
+                        path: f.path.replace(/^\.\//, `./${GAME_PAGE_DIR}/`),
+                        what: `THE GAME'S PAGE: ${f.what.replaceAll("./scripts/", `./${GAME_PAGE_DIR}/scripts/`)}`,
+                    }))
+            );
+            if (existsSync(path.join(options.workDir, "game-page.png"))) {
+                files.push({ path: "./game-page.png", what: "THE GAME'S PAGE after the start" });
+            }
+            phaser = isPhaserPage(game) || phaser;
+            three = !phaser && (isThreePage(game) || three);
+            const first: Reply = reply;
+            prompt = `${readerPrompt({ url: options.url, probe: game, files, phaser, three, options: switches })}\n\n${landedNote(probe.url, game.url, first.start)}`;
+            writeFileSync(path.join(options.workDir, "reader-prompt-game-page.md"), prompt);
+            reply = replyOf(await this.deps.ask(prompt, options.workDir, options.signal), switches);
+            reply.start ??= first.start;
+            options.onPhase?.("checking the reader on the game's page");
+            check = await this.check(reply, adapters(), clickTarget, options, probe.url);
+        }
         if (!check.ok) {
             options.onPhase?.("the reader failed its check: the trainer repairs it");
-            reply = replyOf(await this.deps.ask(repairPrompt(prompt, reply, check), options.workDir, options.signal));
-            check = await this.check(reply, adapters, clickTarget, options);
+            reply = replyOf(await this.deps.ask(repairPrompt(prompt, reply, check), options.workDir, options.signal), switches);
+            check = await this.check(reply, adapters(), clickTarget, options, probe.url);
             if (!check.ok) {
                 throw new TrainerError(`the reader the trainer wrote does not read this game: ${check.problem}`);
             }
         }
         writeFileSync(path.join(options.workDir, "reader.json"), JSON.stringify({ ...reply, samples: check.samples }, null, 1));
         return {
+            ...(reply.query ? { url: addressWith(options.url, reply.query) } : {}),
             read: reply.read,
             format: reply.format,
             ...(reply.score ? { score: reply.score } : {}),
@@ -592,15 +721,16 @@ export class PageReaderWriter {
      * The reader on the page as the added game will be played: the clock frozen, its boot, its start (clicking
      * `clickTarget`), then a few steps of game time.
      */
-    private async check(reply: Reply, adapters: Adapter[], clickTarget: string | undefined, options: PageReaderOptions): Promise<Check> {
+    private async check(reply: Reply, adapters: Adapter[], clickTarget: string | undefined, options: PageReaderOptions, menuUrl: string): Promise<Check> {
         const browser: GameBrowser = this.deps.openBrowser();
         const samples: unknown[] = [];
         const scores: unknown[] = [];
         const errors: string[] = [];
+        let landed: ProbeResult | undefined;
         try {
             const request: OpenRequest = {
-                url: options.url,
-                adapters,
+                url: addressWith(options.url, reply.query),
+                adapters: reply.start?.length ? [...adapters, Adapter.PROBE] : adapters,
                 read: reply.read,
                 ...(reply.score ? { score: reply.score } : {}),
                 bootMs: PROBE_BOOT_MS,
@@ -611,6 +741,17 @@ export class PageReaderWriter {
             // As the player sends a start: a holdFrom step's keys are let go by the next step, or after the last.
             for (const s of inputSteps(reply.start)) {
                 await browser.step(s);
+            }
+            if (reply.start?.length) {
+                // A menu may be a page of its own, the game another it leads to: whose code is not read yet.
+                const now: ProbeResult | undefined = await browser.probe().catch((): undefined => undefined);
+                if (now && !samePage(now.url, menuUrl)) {
+                    landed = now;
+                    const shot: string | undefined = await browser.screenshot(options.workDir, "game-page").catch((): undefined => undefined);
+                    if (shot) {
+                        copyFileSync(shot, path.join(options.workDir, "game-page.png"));
+                    }
+                }
             }
             for (let i: number = 0; i < CHECK_STEPS; i++) {
                 const r: StepResult = await browser.step({ advanceMs: CHECK_STEP_MS });
@@ -628,12 +769,12 @@ export class PageReaderWriter {
                 }
             }
         } catch (err: unknown) {
-            return { ok: false, problem: `the page could not be read: ${err instanceof Error ? err.message : String(err)}`, samples, scores };
+            return { ok: false, problem: `the page could not be read: ${err instanceof Error ? err.message : String(err)}`, samples, scores, ...(landed ? { landed } : {}) };
         } finally {
             await browser.close();
         }
         if (errors.length) {
-            return { ok: false, problem: `it throws: ${errors[errors.length - 1]}`, samples, scores };
+            return { ok: false, problem: `it throws: ${errors[errors.length - 1]}`, samples, scores, ...(landed ? { landed } : {}) };
         }
         // Every reading, the first steps' included: the player reads it from the first frame.
         const bad: number = samples.findIndex((s: unknown): boolean => s === null || typeof s !== "object" || Array.isArray(s));
@@ -643,11 +784,12 @@ export class PageReaderWriter {
                 problem: `it returns no object at step ${bad + 1} of ${samples.length} (it returned ${JSON.stringify(samples[bad]) ?? "undefined"})`,
                 samples,
                 scores,
+                ...(landed ? { landed } : {}),
             };
         }
         const biggest: number = Math.max(...samples.map((s: unknown): number => JSON.stringify(s).length));
         if (biggest > MAX_READING_CHARS) {
-            return { ok: false, problem: `a reading is ${biggest} characters: keep it to what a player sees (under 5000)`, samples: samples.map((s: unknown): string => JSON.stringify(s).slice(0, 600)), scores };
+            return { ok: false, problem: `a reading is ${biggest} characters: keep it to what a player sees (under 5000)`, samples: samples.map((s: unknown): string => JSON.stringify(s).slice(0, 600)), scores, ...(landed ? { landed } : {}) };
         }
         // The player measures by every score reading: one that is no { over, score } reads 0 and never over.
         const badScore: number = scores.findIndex((s: unknown): boolean => !isScoreReading(s));
@@ -657,8 +799,9 @@ export class PageReaderWriter {
                 problem: `the score expression returns no { over: <boolean>, score: <number> } at step ${badScore + 1} of ${scores.length} (it returned ${JSON.stringify(scores[badScore]) ?? "undefined"})`,
                 samples,
                 scores,
+                ...(landed ? { landed } : {}),
             };
         }
-        return { ok: true, samples, scores };
+        return { ok: true, samples, scores, ...(landed ? { landed } : {}) };
     }
 }

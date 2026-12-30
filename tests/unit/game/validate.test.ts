@@ -60,6 +60,12 @@ describe("validateGame", (): void => {
         expect((): unknown => validateGame({ ...fakeGameDefinition(), start: [{ type: "x".repeat(41) }] })).toThrow(/start\[0\]\.type/);
     });
 
+    it("takes a game without its how to play: the trainer writes it", (): void => {
+        expect(validateGame({ ...fakeGameDefinition(), goal: undefined }).goal).toBe("");
+        expect(validateGame({ ...fakeGameDefinition(), goal: "  " }).goal).toBe("");
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), goal: 3 })).toThrow(/goal/);
+    });
+
     it("takes a real-time wait in the start steps, up to the UI's longest loading time", (): void => {
         const start = [{ press: ["Space"], advanceMs: 700 }, { waitMs: 1000 }, { advanceMs: 800 }];
         expect(validateGame({ ...fakeGameDefinition(), start }).start).toEqual(start);
@@ -207,6 +213,14 @@ describe("validateGame", (): void => {
             expect((): unknown => validateGame({ ...fakeGameDefinition(), android: {} })).toThrow(/android.*Android game/);
             expect((): unknown => validateGame({ ...fakeGameDefinition(), url: "ftp://x" })).toThrow(/http\(s\) URL, or android-app/);
         });
+    });
+});
+
+describe("an action's click on a page's button", (): void => {
+    it("takes a selector, and no empty one", (): void => {
+        const action: (extra: Record<string, unknown>) => unknown = (extra: Record<string, unknown>): unknown => validateProfile({ ...fakeProfile(), actions: [{ id: "on", description: "goes on", ...extra }] }).actions[0];
+        expect(action({ clickOn: 'button:has-text("Continue")' })).toEqual({ id: "on", description: "goes on", clickOn: 'button:has-text("Continue")' });
+        expect((): unknown => action({ clickOn: " " })).toThrow(/clickOn: must be a non-empty string/);
     });
 });
 

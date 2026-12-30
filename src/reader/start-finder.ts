@@ -198,11 +198,16 @@ export function describeStep(s: InputStep): string {
     return parts.join(", ") || "nothing";
 }
 
+/** The game's own words on how it is played; left empty when it was added, it is written only once its play is reached (goal-writer.ts). */
+function howPlayed(game: GameDefinition): string {
+    return game.goal ? `"${game.goal}" (the game's own words)` : "nobody has said yet. Tell it from the screens and from what you know of this game";
+}
+
 function stepPrompt(game: GameDefinition, steps: InputStep[], added: number, look: Look, reading: unknown, shot: string, history: string[], problem: string | undefined): string {
     return `You are getting an automated player of a browser game past everything that comes before the game is played: a title screen, a "press start", menus (new game, an episode, a level, a difficulty — take the first or the default one: "normal", not the hardest), a name or nickname to type (type "Player" when one is needed), a loading screen to wait out, a tutorial or a dialog to close, a click the game needs to take the keyboard or the mouse.
 
 GAME: ${game.name} — ${game.url}
-How it is played (the game's own words): "${game.goal}"
+How it is played: ${howPlayed(game)}
 
 The game is opened with its clock frozen: time moves only by the steps. Steps so far (${steps.length}, ${added} of them yours): ${steps.length ? steps.map((s: InputStep, i: number): string => `\n  ${i + 1}. ${describeStep(s)}`).join("") : "none"}
 ${history.length ? `What the screens were: ${history.join(" → ")}\n` : ""}${problem ? `\nYOUR LAST STEP FAILED: ${problem}\n` : ""}
@@ -230,7 +235,7 @@ function appStepPrompt(game: GameDefinition, steps: InputStep[], added: number, 
     return `You are getting an automated player of an Android game past everything that comes before the game is played: a splash or title screen, a "tap to start", menus (new game, a level, a difficulty — take the first or the default one: "normal", not the hardest), a permission or consent dialog (allow what the game needs, decline what it does not: notifications, tracking), a sign-in it offers (skip it, play as a guest), a name to type (type "Player" when one is needed), a loading screen to wait out, a tutorial or an ad to close.
 
 GAME: ${game.name} — ${game.url}
-How it is played (the game's own words): "${game.goal}"
+How it is played: ${howPlayed(game)}
 
 The game is opened with its clock frozen: its time moves only by the steps. Steps so far (${steps.length}, ${added} of them yours): ${steps.length ? steps.map((s: InputStep, i: number): string => `\n  ${i + 1}. ${describeStep(s)}`).join("") : "none"}
 ${history.length ? `What the screens were: ${history.join(" → ")}\n` : ""}${problem ? `\nYOUR LAST STEP FAILED: ${problem}\n` : ""}
@@ -253,7 +258,7 @@ A step is ONE input and the game time after it (a menu answers in a second; a lo
 
 function verifyPrompt(game: GameDefinition, steps: InputStep[], playShot: string, look: Look, shot: string, seed: number): string {
     return `You found how to get an automated player of "${game.name}" into its play: the steps below, after which ./${playShot} was the game being played.
-How it is played: "${game.goal}"
+How it is played: ${howPlayed(game)}
 
 Steps: ${steps.map((s: InputStep, i: number): string => `\n  ${i + 1}. ${describeStep(s)}`).join("")}
 

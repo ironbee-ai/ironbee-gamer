@@ -114,6 +114,30 @@ export class FakeGame implements GameBrowser {
     }
 }
 
+/** The fake game, going on after a hit: it costs score and puts the obstacle back, and the raw input counts it. */
+export class StumblingFakeGame extends FakeGame {
+    falls: number = 0;
+
+    override async open(request: OpenRequest): Promise<OpenResult> {
+        this.falls = 0;
+        return super.open(request);
+    }
+
+    override async step(request: StepRequest): Promise<StepResult> {
+        await super.step({ ...request, observe: false });
+        if (this.over) {
+            this.over = false;
+            this.falls++;
+            this.obstacleX = OBSTACLE_START_X;
+        }
+        return request.observe === false ? {} : { raw: this.raw(), score: { over: false, score: Math.floor(this.t / 100) - this.falls }, clockMs: this.t };
+    }
+
+    override raw(): unknown {
+        return [...(super.raw() as unknown[]), { k: "falls", n: this.falls }];
+    }
+}
+
 /** The fake game, but on a page whose clock is not frozen (real time): its time runs with the wall clock. */
 export class RealtimeFakeGame extends FakeGame {
     realtime: boolean = false;
@@ -205,6 +229,8 @@ export function fakeProfile(overrides: Partial<Profile> = {}): Profile {
         ],
         decideOn: DecideOn.TICK,
         tickMs: 20,
+        // Its one mistake ends the game: the trainer has nothing to ask about it.
+        setbackWhen: "false",
         tests: [],
         ...overrides,
     };

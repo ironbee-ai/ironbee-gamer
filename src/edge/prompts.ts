@@ -87,7 +87,7 @@ Pictures of the game played normally:
 ${shotsList(input.shots)}
 
 RAW INPUT (\`raw\`): ${rawFormat(game)}
-${profile ? `The profile's actions, with their keys: ${JSON.stringify(profile.actions.map((a: GameAction): Record<string, unknown> => ({ id: a.id, description: a.description, ...(a.keys ? { keys: a.keys } : {}), ...(a.click ? { click: a.click } : {}), ...(a.pointer ? { pointer: a.pointer } : {}) })))}\n` : ""}${profile?.teacher ? "" : "The game has no rules as code: input.rules is null, and your script plays every tick itself (null holds nothing).\n"}Samples of { raw, state, score } from the normal play: ${JSON.stringify(input.samples).slice(0, 7_000)}
+${profile ? `The profile's actions, with their keys: ${JSON.stringify(profile.actions.map((a: GameAction): Record<string, unknown> => ({ id: a.id, description: a.description, ...(a.keys ? { keys: a.keys } : {}), ...(a.click ? { click: a.click } : {}), ...(a.clickOn ? { clickOn: a.clickOn } : {}), ...(a.pointer ? { pointer: a.pointer } : {}) })))}\n` : ""}${profile?.teacher ? "" : "The game has no rules as code: input.rules is null, and your script plays every tick itself (null holds nothing).\n"}Samples of { raw, state, score } from the normal play: ${JSON.stringify(input.samples).slice(0, 7_000)}
 
 THINK LIKE A TESTER. An edge case is a place where a game is likely to be wrong, or where a player would ask "what if I…?". Cover the areas, and take what this game has:
 - rules: every way to lose and to win; each thing that can be hit, hit from another side; two endings at once; scoring at its limits (none at all, the most, a bonus just missed and just earned)

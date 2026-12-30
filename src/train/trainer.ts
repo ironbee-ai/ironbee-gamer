@@ -21,21 +21,22 @@ import { androidPackageOf } from "../devtools/protocol";
 import { GameBrowser } from "../devtools/client";
 import { StepRequest, StepResult } from "../devtools/protocol";
 import { DecisionEngine, DecisionEngineError } from "../engine";
-import { LIVE_LATENCY, liveFloors, MIN_PAUSED_TICK_MS } from "../game/configs";
+import { LIVE_LATENCY, liveFloors, MIN_PAUSED_TICK_MS, pausedTickMs } from "../game/configs";
 import { openRequest, perceivedKinds } from "../game/open";
 import { DecideOn, FailureWindow, GameAction, GameDefinition, Perception, PlanConfig, Profile, ProfileResults, RegressionTest } from "../game/types";
 import { validateProfile, validateRegressionTest } from "../game/validate";
 import { Library, ProfileSummary } from "../library/store";
 import { guardState } from "../play/guard";
-import { EpisodeResult, Pace, Player, PlayHooks, PlayOptions, PlayResult } from "../play/player";
+import { EpisodeResult, Pace, Player, PlayHooks, PlayOptions, PlayResult, SetbackMoment, TickRecord } from "../play/player";
 import { inputSteps } from "../play/rounds";
 import { checkExpression, checkExtractor, Extractor, Teacher } from "../play/sandbox";
+import { MAX_SETBACK_MOMENTS, NO_SETBACKS } from "../play/setbacks";
 import { RandomPlayer, RulesTeacher } from "../distill/teacher";
 import { DecisionLog } from "../run/decision-log";
 import { customScriptOf } from "../run/play";
 import { TeacherWriter } from "./teacher-writer";
 import { parseJsonObject, TrainerError, TrainerModel, TrainerTimeoutError } from "./claude";
-import { RealtimeTraining, setupPrompt, TuneEvidence, tunePrompt } from "./prompts";
+import { RealtimeTraining, setbackPrompt, setupPrompt, ShownSetback, TuneEvidence, tunePrompt } from "./prompts";
 import { runRegressionTests, TestResult } from "./regression";
 import { askTrainer } from "./trainer-cli";
 
@@ -58,6 +59,10 @@ export function playsUnseenWell(candidateMean: number, bestMean: number): boolea
 }
 /** Raw frames kept before a failure: enough to see the approach, few enough to replay in seconds. */
 const WINDOW_FRAMES: number = 70;
+/** … and as many more as this takes at a version's tick: what goes wrong starts seconds before it shows. */
+const WINDOW_MS: number = 4_000;
+/** Setbacks of an evaluation shown to the tuner with what led to them (the rest are counted): taken from its games in turn. */
+const MAX_SETBACKS_SHOWN: number = 6;
 /**
  * Candidates in a row that did not beat the best before training stops — unless the person training wrote notes: what
  * they ask for often takes more than two tries to score higher (2026-10-13: a candidate 128 short of the best was
@@ -80,6 +85,14 @@ const PIXEL_SUMMARY_COLOURS: number = 12;
  */
 const MIN_TRAINED_TICK_MS: number = MIN_PAUSED_TICK_MS;
 const MAX_TRAINED_TICK_MS: number = 500;
+/** One of the page's animation frames, in game time: a tick is a whole number of them. */
+const FRAME_MS: number = 16;
+
+/** The next shorter tick to try: half, in whole frames, the shortest there is at least; none when it is that already. */
+export function finerTick(tickMs: number): number | undefined {
+    const finer: number = Math.max(MIN_TRAINED_TICK_MS, Math.floor(tickMs / 2 / FRAME_MS) * FRAME_MS);
+    return finer < tickMs ? finer : undefined;
+}
 /** The maxHoldMs the tuner may write, rounded and clamped into it as its tickMs is: the range a profile's validation takes. */
 const MIN_TRAINED_HOLD_MS: number = 10;
 const MAX_TRAINED_HOLD_MS: number = 10_000;
@@ -215,6 +228,18 @@ interface Scores {
     firstInvalidAnswer?: string;
 }
 
+/** Two looks at a version on the same seeds as one: each seed the mean of its games. */
+function together(a: Scores, b: Scores): Scores {
+    const first: string | undefined = a.firstInvalidAnswer ?? b.firstInvalidAnswer;
+    return {
+        mean: (a.mean + b.mean) / 2,
+        scores: a.scores.map((s: number, i: number): number => Number(((s + (b.scores[i] ?? s)) / 2).toFixed(2))),
+        stopped: a.stopped || b.stopped,
+        invalidAnswers: a.invalidAnswers + b.invalidAnswers,
+        ...(first !== undefined ? { firstInvalidAnswer: first } : {}),
+    };
+}
+
 /** Why a candidate is not kept, beyond not scoring higher: for the history, and for the tuner (`why`). */
 interface Refusal {
     note: string;
@@ -225,6 +250,29 @@ interface Evaluation {
     result: PlayResult;
     evidence: TuneEvidence;
     failures: EpisodeResult[];
+    /** Its setbacks shown to the tuner, by the moment collected. */
+    setbacks: Map<SetbackMoment, ShownSetback>;
+}
+
+/** How often things went wrong in games that went on; undefined when nothing was watched for. */
+function setbacksOf(episodes: EpisodeResult[]): { count: number; error?: string } | undefined {
+    const watched: Array<NonNullable<EpisodeResult["setbacks"]>> = episodes.flatMap((e: EpisodeResult): Array<NonNullable<EpisodeResult["setbacks"]>> => (e.setbacks ? [e.setbacks] : []));
+    const error: string | undefined = watched.find((s: NonNullable<EpisodeResult["setbacks"]>): boolean => s.error !== undefined)?.error;
+    return watched.length
+        ? { count: watched.reduce((n: number, s: NonNullable<EpisodeResult["setbacks"]>): number => n + s.count, 0), ...(error !== undefined ? { error } : {}) }
+        : undefined;
+}
+
+/** A `setbackWhen` as the trainer wrote it: one that does not compile is none — no reason to lose the version it came with. */
+function setbackWhenOf(value: unknown): string | undefined {
+    // No setbacks may be said as the JSON value too.
+    const expression: string = value === false ? NO_SETBACKS : typeof value === "string" ? value.trim() : "";
+    try {
+        checkExpression(expression, ["state", "raw"]);
+        return expression || undefined;
+    } catch {
+        return undefined;
+    }
 }
 
 function slug(key: string): string {
@@ -449,6 +497,11 @@ export class Trainer {
             saved.push(best.version);
             options.hooks?.onSaved?.(best);
         }
+        // Before anything is measured: its games are watched for what goes wrong while they go on.
+        if (options.iterations > 0 && !best.setbackWhen) {
+            const setbackWhen: string | undefined = await this.findSetbacks(game, best, options);
+            best = setbackWhen !== undefined ? { ...best, setbackWhen } : best;
+        }
         const trainedHorizonS: number | undefined = best.results?.gameSeconds;
         const noveltyAfterMs: number | undefined = trainedHorizonS !== undefined && trainedHorizonS < gameSeconds ? trainedHorizonS * 1000 : undefined;
         // Simulated over a range of lags: the points each seed is played at, recorded with the real-time results.
@@ -491,10 +544,25 @@ export class Trainer {
                         ...lagPoints,
                     })
                 );
-                best = library.profile(game.id, best.version) ?? best;
+                best = { ...(library.profile(game.id, best.version) ?? best), ...(best.setbackWhen ? { setbackWhen: best.setbackWhen } : {}) };
             }
         }
         const history: TrainResult["history"] = [{ version: best.version, mean: bestEval.result.mean, note: "starting point" }];
+        if (measured && options.iterations > 0) {
+            // How often it decides is measured, not only written: the same version deciding more often, before anything is tuned.
+            const finer: { best: Profile; evaluation: Evaluation; test: Scores } | undefined = await this.decidesMoreOften(
+                game,
+                { best, evaluation: bestEval, test: bestTest },
+                { seeds, testSeeds, gameSeconds, noveltyAfterMs, activate, ...(activeBefore !== undefined ? { activeBefore } : {}) },
+                { saved, history },
+                options
+            );
+            if (finer) {
+                best = finer.best;
+                bestEval = finer.evaluation;
+                bestTest = finer.test;
+            }
+        }
         let latest: { profile: Profile; evaluation: Evaluation; why: string } | undefined;
         let rejectedInARow: number = 0;
         /** Whether this many candidates in a row kept nothing ends the training: never with the person's notes. */
@@ -512,10 +580,10 @@ export class Trainer {
                 this.log(options, `v${best.version} reaches the top score (${game.score.max}) on every seed: nothing left to train`);
                 break;
             }
-            const windows: FailureWindow[] = this.saveWindows(game, best, bestEval.failures);
+            const windows: FailureWindow[] = this.saveWindows(game, best, bestEval);
             const tests: RegressionTest[] = best.tests;
             options.hooks?.onPhase?.(`iteration ${i}/${options.iterations}: the tuner is reading the runs`);
-            this.log(options, `iteration ${i}: tuning (${bestEval.failures.length} failures, ${windows.length} new windows, ${tests.length} tests)`);
+            this.log(options, `iteration ${i}: tuning (${bestEval.failures.length} failures, ${setbacksOf(bestEval.result.episodes)?.count ?? 0} setbacks, ${windows.length} new windows, ${tests.length} tests)`);
             let candidate: Profile;
             let newTests: RegressionTest[];
             try {
@@ -590,6 +658,18 @@ export class Trainer {
                     }
                     this.log(options, `  iteration ${i} on the unseen seeds: mean ${test.mean.toFixed(1)} [${test.scores.join(", ")}]`);
                     refusal = this.rulesFailed(options, [test], "on seeds it is never shown");
+                    if (!refusal && !playsUnseenWell(test.mean, bestTest.mean)) {
+                        const again: { best: Scores; candidate: Scores } | undefined = await this.unseenAgain(game, { best, test: bestTest }, { profile: candidate, test }, testSeeds, gameSeconds, options);
+                        if (again) {
+                            bestTest = again.best;
+                            test = again.candidate;
+                            refusal = this.rulesFailed(options, [test], "on seeds it is never shown");
+                        }
+                    }
+                    if (test.stopped) {
+                        stopped = true;
+                        break;
+                    }
                     if (!refusal && !playsUnseenWell(test.mean, bestTest.mean)) {
                         const worse: string = `more than ${Math.round(UNSEEN_TOLERANCE * 100)} % worse`;
                         this.log(
@@ -700,6 +780,81 @@ export class Trainer {
     }
 
     /**
+     * The best version with half its tick, and half again while that plays better: rules, state and actions as they are. A
+     * decision's keys are held for the whole tick, so a long one can only correct too much and too late — it steers past
+     * where it meant to be and back again — whatever its rules say, and no score tells the tuner why (measured 2026-12-30: a
+     * bike leaning left and right on a straight road at 64 ms; of the games trained that day, every one tuned to a shorter
+     * tick scored higher with it). Kept only where it plays better on the training seeds and on those it is never shown.
+     * With the clock paused and rules that answer at once: in real time a decision comes as often as the lag lets it, and
+     * an engine asked twice as often costs twice as much.
+     */
+    private async decidesMoreOften(
+        game: GameDefinition,
+        from: { best: Profile; evaluation: Evaluation; test: Scores },
+        on: { seeds: number[]; testSeeds: number[]; gameSeconds: number; noveltyAfterMs?: number; activate: boolean; activeBefore?: number },
+        kept: { saved: number[]; history: TrainResult["history"] },
+        options: TrainOptions
+    ): Promise<{ best: Profile; evaluation: Evaluation; test: Scores } | undefined> {
+        const { library } = this.deps;
+        let now: { best: Profile; evaluation: Evaluation; test: Scores } = from;
+        for (;;) {
+            const { best, evaluation, test } = now;
+            const before: number = pausedTickMs(best);
+            const tickMs: number | undefined = finerTick(before);
+            const full: boolean = game.score.max !== undefined && evaluation.result.mean >= game.score.max;
+            if (options.realtime || options.decider !== Decider.RULES || best.decideOn !== DecideOn.TICK || tickMs === undefined || full || options.signal?.aborted) {
+                break;
+            }
+            options.hooks?.onPhase?.(`v${best.version} deciding every ${tickMs} ms instead of ${before}`);
+            const { results: _results, ...rest } = best;
+            const candidate: Profile = { ...rest, version: Math.max(...library.profiles(game.id).map((p: ProfileSummary): number => p.version)) + 1, createdAt: new Date().toISOString(), origin: "timing", tickMs, parent: best.version, note: `v${best.version} deciding every ${tickMs} ms instead of ${before}: nothing else changed.` };
+            try {
+                const played: Evaluation = await this.evaluate(game, candidate, on.seeds, on.gameSeconds, `tick${tickMs}`, on.noveltyAfterMs, options);
+                if (played.result.stopped) {
+                    break;
+                }
+                this.logEvaluation(options, `v${best.version} every ${tickMs} ms`, played);
+                const better: boolean = played.result.mean > evaluation.result.mean && !this.rulesFailed(options, played.result.episodes, "in its games");
+                const unseen: Scores | undefined = better ? await this.scoreOn(game, candidate, on.testSeeds, on.gameSeconds, options) : undefined;
+                if (unseen?.stopped) {
+                    break;
+                }
+                if (!unseen || !playsUnseenWell(unseen.mean, test.mean) || this.rulesFailed(options, [unseen], "on seeds it is never shown")) {
+                    const other: string = unseen ? `, on seeds it is never shown ${unseen.mean.toFixed(1)} against ${test.mean.toFixed(1)}` : "";
+                    this.log(options, `  => deciding every ${before} ms stays: every ${tickMs} ms it plays ${played.result.mean.toFixed(1)} against ${evaluation.result.mean.toFixed(1)}${other}`);
+                    kept.history.push({ mean: played.result.mean, kept: false, note: `v${best.version} with a tickMs of ${tickMs}, nothing else changed: not better${other}.` });
+                    break;
+                }
+                this.log(options, `  every ${tickMs} ms on the unseen seeds: mean ${unseen.mean.toFixed(1)} [${unseen.scores.join(", ")}]`);
+                const random: Scores = await this.randomFloor(game, candidate, on.seeds, on.gameSeconds, options);
+                if (random.stopped) {
+                    break;
+                }
+                const version: Profile = library.saveProfile(
+                    game.id,
+                    { ...candidate, results: this.resultsOf(played, on.seeds, on.gameSeconds, undefined, { test: { ...unseen, seeds: on.testSeeds }, random }) },
+                    { activate: on.activate }
+                );
+                if (!on.activate && on.activeBefore !== undefined && library.activeVersion(game.id) !== on.activeBefore) {
+                    library.setActive(game.id, on.activeBefore);
+                }
+                kept.saved.push(version.version);
+                kept.history.push({ version: version.version, mean: played.result.mean, kept: true, note: candidate.note });
+                this.log(options, `  => v${version.version} saved: deciding every ${tickMs} ms instead of ${before}, ${played.result.mean.toFixed(1)} beats ${evaluation.result.mean.toFixed(1)}`);
+                options.hooks?.onSaved?.(version);
+                now = { best: version, evaluation: played, test: unseen };
+            } catch (err: unknown) {
+                // A try beside the training: one that fails leaves the version as it was, and the training goes on.
+                if (!options.signal?.aborted) {
+                    this.log(options, `  playing it every ${tickMs} ms failed: ${err instanceof Error ? err.message : String(err)}`);
+                }
+                break;
+            }
+        }
+        return now === from ? undefined : now;
+    }
+
+    /**
      * What a version is recorded with: its scores with the clock paused, as every version is compared in
      * the library; trained for real time, the real-time scores beside them (`paused` given) — the unseen
      * seeds' among them (`realtime.test`: `extra.test`, played in real time like the rest) — and the unseen
@@ -742,6 +897,38 @@ export class Trainer {
             ...(pausedTest ? { test: pausedTest } : {}),
             ...(extra.random ? { random: { mean: Number(extra.random.mean.toFixed(2)), scores: extra.random.scores } } : {}),
         };
+    }
+
+    /**
+     * A second look before a version better on the training seeds is turned away for the unseen ones: a game that does not
+     * replay (the same seed, another score) can turn it away by luck — one that rode into cars half as often was
+     * (2026-12-30: 9460 against 10222 on three games, 9312 against 8562 on eleven others). The best plays them again: the
+     * same scores, and the first look stands (undefined); others, and so does the candidate, both judged on all their games.
+     */
+    private async unseenAgain(
+        game: GameDefinition,
+        best: { best: Profile; test: Scores },
+        candidate: { profile: Profile; test: Scores },
+        testSeeds: number[],
+        gameSeconds: number,
+        options: TrainOptions
+    ): Promise<{ best: Scores; candidate: Scores } | undefined> {
+        const bestAgain: Scores = await this.scoreOn(game, best.best, testSeeds, gameSeconds, this.unseenOptions(options));
+        if (!bestAgain.stopped && bestAgain.scores.every((s: number, i: number): boolean => s === best.test.scores[i])) {
+            return undefined;
+        }
+        const both: { best: Scores; candidate: Scores } = {
+            best: together(best.test, bestAgain),
+            candidate: together(candidate.test, bestAgain.stopped ? bestAgain : await this.scoreOn(game, candidate.profile, testSeeds, gameSeconds, this.unseenOptions(options))),
+        };
+        if (!both.candidate.stopped) {
+            this.log(
+                options,
+                `  the game does not replay (v${best.best.version} scored [${bestAgain.scores.join(", ")}] on the same seeds): both played them again, ` +
+                    `over all their games ${both.candidate.mean.toFixed(1)} against ${both.best.mean.toFixed(1)}`
+            );
+        }
+        return both;
     }
 
     /** The floor a version is measured from: a random action every decision, with its actions and timing, the clock paused. */
@@ -824,12 +1011,34 @@ export class Trainer {
             .map((e: EpisodeResult): string => `${e.score}${e.over ? "" : "*"}`)
             .join(", ");
         const invalid: { count: number; first?: string } = invalidAnswersOf(evaluation.result.episodes);
+        const setbacks: { count: number; error?: string } | undefined = setbacksOf(evaluation.result.episodes);
         const extractError: string | undefined = evaluation.result.episodes.find((e: EpisodeResult): boolean => e.firstExtractError !== undefined)?.firstExtractError;
         this.log(
             options,
             `  ${label}: mean ${evaluation.result.mean.toFixed(1)} [${scores}] (* = survived the budget) | engine median ${evaluation.result.engineMedianMs ?? "?"} ms | extractor errors ${evaluation.result.extractErrors}${extractError !== undefined ? ` (the first: ${extractError})` : ""} | advice fields dropped ${evaluation.result.adviceFieldsDropped}` +
-                ` | invalid answers ${invalid.count}${invalid.first !== undefined ? ` (the first: ${invalid.first})` : ""}`
+                ` | invalid answers ${invalid.count}${invalid.first !== undefined ? ` (the first: ${invalid.first})` : ""}` +
+                (setbacks ? ` | setbacks ${setbacks.count}${setbacks.error !== undefined ? ` (setbackWhen failed: ${setbacks.error})` : ""}` : "")
         );
+    }
+
+    /**
+     * What a setback is in this game, for a version that does not say (made before they were watched for): asked once — the
+     * versions trained from it keep it. A trainer that cannot say costs the training nothing but them.
+     */
+    private async findSetbacks(game: GameDefinition, profile: Profile, options: TrainOptions): Promise<string | undefined> {
+        options.hooks?.onPhase?.("finding what goes wrong while the game goes on");
+        try {
+            const prompt: string = setbackPrompt(game, profile, this.workFiles(options.workDir));
+            writeFileSync(path.join(options.workDir, "setbacks-prompt.md"), prompt);
+            const text: string = await this.ask(prompt, options.workDir, options.signal);
+            writeFileSync(path.join(options.workDir, "setbacks-reply.txt"), text);
+            const found: string | undefined = setbackWhenOf(parseJsonObject(text).setbackWhen);
+            this.log(options, found === undefined ? "setbacks: the trainer gave no expression that can be used" : found === NO_SETBACKS ? "setbacks: none in this game, every mistake ends it" : `setbacks are watched for: ${found}`);
+            return found;
+        } catch (err: unknown) {
+            this.log(options, `setbacks: not watched for (${err instanceof Error ? err.message.slice(0, 200) : String(err)})`);
+            return undefined;
+        }
     }
 
     /**
@@ -922,7 +1131,7 @@ export class Trainer {
                     ...this.customScript(game),
                     ...(index === 0 && options.recordDir ? { recordDir: options.recordDir } : {}),
                     screenshotDir: shotsDir,
-                    collect: { windowFrames: WINDOW_FRAMES, ...(noveltyAfterMs !== undefined ? { noveltyAfterMs } : {}) },
+                    collect: { windowFrames: Math.max(WINDOW_FRAMES, Math.ceil(WINDOW_MS / pausedTickMs(profile))), ...(noveltyAfterMs !== undefined ? { noveltyAfterMs } : {}) },
                     ...(options.signal ? { signal: options.signal } : {}),
                     hooks,
                 });
@@ -967,8 +1176,10 @@ export class Trainer {
             adviceFieldsDropped: results.reduce((a: number, r: PlayResult): number => a + r.adviceFieldsDropped, 0),
             stopped: results.some((r: PlayResult): boolean => r.stopped),
         };
+        const shown: Map<SetbackMoment, ShownSetback> = this.setbacksShown(episodes);
         return {
             result,
+            setbacks: shown,
             // A game that ended at the top score was won, not lost.
             failures: episodes.filter(
                 (e: EpisodeResult): boolean => e.over && Array.isArray(e.failureWindow) && (game.score.max === undefined || e.score < game.score.max)
@@ -993,24 +1204,85 @@ export class Trainer {
                     lastTicks: e.lastTicks,
                     samples: e.samples,
                     ...(e.novel?.length ? { novel: e.novel } : {}),
+                    ...(e.setbacks && (e.setbacks.count > 0 || e.setbacks.error !== undefined)
+                        ? {
+                            setbacks: {
+                                count: e.setbacks.count,
+                                ...(e.setbacks.error !== undefined ? { error: e.setbacks.error } : {}),
+                                shown: e.setbacks.moments.map((m: SetbackMoment): ShownSetback | undefined => shown.get(m)).filter((s: ShownSetback | undefined): s is ShownSetback => s !== undefined),
+                            },
+                        }
+                        : {}),
                     ...(e.endScreenshot ? { endScreenshot: `./${path.relative(options.workDir, e.endScreenshot)}` } : {}),
                 })),
             },
         };
     }
 
-    /** The raw frames before each failure, saved in the library for the regression tests to replay. */
-    private saveWindows(game: GameDefinition, profile: Profile, failures: EpisodeResult[]): FailureWindow[] {
+    /** The setbacks of an evaluation the tuner is shown, as it reads them: from its games in turn, the first of each first. */
+    private setbacksShown(episodes: EpisodeResult[]): Map<SetbackMoment, ShownSetback> {
+        const shown: Map<SetbackMoment, ShownSetback> = new Map();
+        for (let k: number = 0; k < MAX_SETBACK_MOMENTS; k++) {
+            for (const e of episodes) {
+                const m: SetbackMoment | undefined = e.setbacks?.moments[k];
+                if (m && shown.size < MAX_SETBACKS_SHOWN) {
+                    shown.set(m, {
+                        atS: Number((m.atMs / 1000).toFixed(1)),
+                        score: m.score,
+                        before: m.before.map((t: TickRecord): { secondsBefore: number; state: unknown; choice: string } => ({
+                            secondsBefore: Number(((m.atMs - t.gameMs) / 1000).toFixed(2)),
+                            state: t.state,
+                            choice: t.choice,
+                        })),
+                        state: m.state,
+                    });
+                }
+            }
+        }
+        return shown;
+    }
+
+    /** The first id not taken yet: an earlier training may have saved windows of the same version and seed. */
+    private freeWindowId(gameId: string, base: string): string {
+        let id: string = base;
+        for (let n: number = 2; this.deps.library.window(gameId, id); n++) {
+            id = `${base}-${n}`;
+        }
+        return id;
+    }
+
+    /** The raw frames before each failure and each setback shown, saved in the library for the regression tests to replay. */
+    private saveWindows(game: GameDefinition, profile: Profile, evaluation: Evaluation): FailureWindow[] {
         const saved: FailureWindow[] = [];
-        for (const f of failures) {
+        for (const e of evaluation.result.episodes) {
+            for (const [i, m] of (e.setbacks?.moments ?? []).entries()) {
+                const shown: ShownSetback | undefined = evaluation.setbacks.get(m);
+                if (!shown || !m.window.length) {
+                    continue;
+                }
+                const id: string = this.freeWindowId(game.id, `v${profile.version}-seed${e.seed ?? "x"}-setback${i + 1}`);
+                const window: FailureWindow = {
+                    id,
+                    ...(e.seed !== undefined ? { seed: e.seed } : {}),
+                    profileVersion: profile.version,
+                    rawFrames: m.window,
+                    ...(e.lagMs !== undefined ? { lagMs: e.lagMs } : {}),
+                    frameInfo: m.windowInfo,
+                };
+                this.deps.library.saveWindow(game.id, window);
+                shown.window = id;
+                // Handed on once, as a failure's.
+                m.window = [];
+                m.windowInfo = [];
+                saved.push(window);
+            }
+        }
+        for (const f of evaluation.failures) {
             // Handed on already (below): the best version is tuned on again after a candidate that did not beat it.
             if (!f.failureWindow?.length) {
                 continue;
             }
-            let id: string = `v${profile.version}-seed${f.seed ?? "x"}`;
-            for (let n: number = 2; this.deps.library.window(game.id, id); n++) {
-                id = `v${profile.version}-seed${f.seed ?? "x"}-${n}`;
-            }
+            const id: string = this.freeWindowId(game.id, `v${profile.version}-seed${f.seed ?? "x"}`);
             const window: FailureWindow = {
                 id,
                 ...(f.seed !== undefined ? { seed: f.seed } : {}),
@@ -1126,6 +1398,7 @@ export class Trainer {
     /** The tuner's reply as a profile (not yet saved): it must compile. */
     private candidateFrom(reply: Record<string, unknown>, best: Profile, options: TrainOptions): Profile {
         const askWhen: unknown = reply.askWhen;
+        const setbackWhen: string | undefined = setbackWhenOf(reply.setbackWhen) ?? best.setbackWhen;
         // A teacher of the reply's own only when the rules decide (the tuner is shown the teacher only then): with the engine
         // deciding, one copied back over a new extractor would keep a teacher written for another state.
         const written: string | undefined =
@@ -1150,6 +1423,7 @@ export class Trainer {
                 tickMs: tickOf(reply.tickMs, best.tickMs),
                 ...(maxHoldMs !== undefined ? { maxHoldMs } : {}),
                 ...(typeof askWhen === "string" && askWhen.trim() ? { askWhen } : {}),
+                ...(setbackWhen !== undefined ? { setbackWhen } : {}),
                 ...(written ? { teacher: written } : {}),
                 // Written for real time, or from a version that was: the extractor makes up for the lag.
                 ...(options.realtime || best.lagAware ? { lagAware: true } : {}),
@@ -1280,6 +1554,7 @@ export class Trainer {
         const reply: Record<string, unknown> = parseJsonObject(text);
         const notes: string = typeof reply.notes === "string" ? reply.notes.trim() : "";
         const tickMs: number = tickOf(reply.tickMs, 96);
+        const setbackWhen: string | undefined = setbackWhenOf(reply.setbackWhen);
         const draft: Profile = validateProfile(
             {
                 version: 1,
@@ -1291,6 +1566,7 @@ export class Trainer {
                 actions: reply.actions,
                 decideOn: DecideOn.TICK,
                 tickMs,
+                ...(setbackWhen !== undefined ? { setbackWhen } : {}),
                 // Only when the rules decide: they are asked for it then, and check it below. With the engine deciding, a
                 // teacher in the reply was never checked, and the distiller would teach with it as it is.
                 ...(options.decider === Decider.RULES && typeof reply.teacher === "string" && reply.teacher.trim() ? { teacher: reply.teacher } : {}),

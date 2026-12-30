@@ -17,6 +17,10 @@ docs/claude-md/android.md.
   versions, or a student and its teacher, are compared on identical games, and a death can be
   replayed tick by tick. `onTick` events are thinned in wall time on unasked ticks: compare by `t`.
   The DevTools recording (live view + video) starts after the first load and runs across episodes.
+- **An action's input**: `keys` and `pointer` held while it is in force; `click`, `swipe` and `clickOn` once, when it is decided.
+  A click's point is a fraction of the game's own element (`clickTarget`, the first canvas), never of the page: a button beside or
+  over it is clicked by `clickOn`, a selector (its text for one: `button:has-text("Continue")`), which does nothing while the button is
+  not shown (`game_step`'s `ifShown`). The trainer is told both (`pageButtonRule`, prompts.ts).
 - **The game's start**: its `start` input steps (`{press, hold, holdFrom, click, clickOn, type, waitMs, advanceMs}`: `clickOn` a
   page element by its selector — a menu's button outside the canvas —, `type` text into what has the focus — a name —,
   both before `press`; `typeFrom` a page expression's text typed after it — a start the seed decides, `window.__ibgamer.seed`
@@ -54,8 +58,12 @@ docs/claude-md/android.md.
 - **Score**: the game's score expression's reading (`{ over, score, … }`, read in the same page
   evaluate as the raw input); `score.fromState` uses the state's own `over` / `score`. A score
   expression that fails on the page reads as 0, not over, and is counted (`scoreErrors`).
+- **The video**: the recorder runs on this machine's clock, so a slow decision, a heavy frame or a page loading was a pause in
+  it (measured 2026-12-30: 120 s of a 3D game filmed as 264 s, 10 different pictures a second, up to 2 s still). film.ts puts
+  the recording back on the game's clock (`marks`: both clocks after each step), an `.mp4` in the `.webm`'s place; real time is
+  left as recorded, and so is everything without ffmpeg.
 - **Pace**: `turn` never waits; `watch` never runs ahead of the game's own speed (a slow decision is a
-  pause, not made up for later); `realtime` opens the page with the clock running (`freezeClock:
+  pause, not made up for later) and runs a tick in parts of 32 ms, so what the game draws between two decisions is seen; `realtime` opens the page with the clock running (`freezeClock:
   false`) and never pauses it: a step sends the input, sleeps what is left of the tick after the last
   observation (none when the decision took longer), then observes — a slow engine decides on a
   state the game has already left. Game time is the page's own clock. The extractor is told the lag

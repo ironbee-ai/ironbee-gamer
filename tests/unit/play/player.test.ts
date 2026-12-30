@@ -73,6 +73,20 @@ class RealtimeRoundsFakeGame extends FakeGame {
     }
 }
 
+describe("Player watched", (): void => {
+    it("shows what is drawn between two decisions, and plays the same game", async (): Promise<void> => {
+        const options: PlayOptions = { game: fakeGameDefinition(), profile: { ...fakeProfile(), tickMs: 80 }, episodes: 1, gameSeconds: 0.8, pace: Pace.TURN };
+        const turns: FakeGame = new FakeGame();
+        const watched: FakeGame = new FakeGame();
+        const plain: PlayResult = await new Player(turns, new FakeEngine(jumpWhenClose)).play(options);
+        const seen: PlayResult = await new Player(watched, new FakeEngine(jumpWhenClose)).play({ ...options, pace: Pace.WATCH });
+        expect(seen.episodes[0]).toMatchObject({ score: plain.episodes[0].score, decisions: plain.episodes[0].decisions, gameSeconds: plain.episodes[0].gameSeconds });
+        const parts: number[] = watched.steps.map((r: StepRequest): number => r.advanceMs ?? 0).filter((ms: number): boolean => ms > 0);
+        expect(parts.slice(0, 3)).toEqual([32, 32, 16]);
+        expect(Math.max(...turns.steps.map((r: StepRequest): number => r.advanceMs ?? 0))).toBe(80);
+    });
+});
+
 describe("Player in real time", (): void => {
     const gaps = (ticks: TickEvent[]): number[] => ticks.filter((t: TickEvent): boolean => t.asked).map((t: TickEvent, i: number, a: TickEvent[]): number => (i ? t.gameMs - a[i - 1].gameMs : 0)).slice(1);
 

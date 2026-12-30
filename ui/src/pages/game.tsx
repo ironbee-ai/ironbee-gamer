@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BugIcon, CheckIcon, ChevronDownIcon, GraduationCapIcon, PlayIcon, SquareIcon } from "lucide-react";
+import { ArrowLeftIcon, BugIcon, CheckIcon, ChevronRightIcon, GraduationCapIcon, PlayIcon, SlidersHorizontalIcon, SquareIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -54,6 +54,15 @@ function Stage({ g }: { g: Game }) {
     );
 }
 
+/** A button that says what it is for: its icon, its name, a line under it. */
+const Action = ({ icon: Icon, name, note, className, children, ...props }: { icon: typeof BugIcon; name: string; note: string; children?: React.ReactNode } & React.ComponentProps<typeof Button>) => (
+    <Button variant="secondary" className={cn("h-auto justify-start gap-3 px-3 py-2.5 text-left", className)} {...props}>
+        <Icon className="size-5 text-primary" />
+        <span className="flex min-w-0 flex-1 flex-col"><span>{name}</span><span className="truncate text-xs font-normal text-foreground/70 tabular-nums">{note}</span></span>
+        {children}
+    </Button>
+);
+
 function Setup({ g, d }: { g: Game; d: Detail }) {
     const status = useStore((s) => s.status);
     const s = useStore((x) => x.setups[g.id]);
@@ -85,15 +94,17 @@ function Setup({ g, d }: { g: Game; d: Detail }) {
                 <div className="flex flex-col gap-3">
                     <Button size="lg" className="w-full" disabled={Boolean(refused) || busy} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
                     {!more && <div className="grid grid-cols-2 gap-3">
-                        <Button variant="secondary" disabled={busy} onClick={() => dialog("train")}><GraduationCapIcon data-icon="inline-start" />Train</Button>
-                        <Button variant="secondary" disabled={busy} onClick={() => dialog("test")}><BugIcon data-icon="inline-start" />Test</Button>
+                        <Action icon={GraduationCapIcon} name="Train" note="Play better" disabled={busy} onClick={() => dialog("train")} />
+                        <Action icon={BugIcon} name="Test" note="Look for faults" disabled={busy} onClick={() => dialog("test")} />
                     </div>}
                     {(refused || busy) && <p className="text-[0.8rem] text-muted-foreground">{busy ? "Another run is on. Stop it, or wait for its end." : refused}</p>}
                 </div>
-                <div className="mt-auto border-t pt-4">
-                    <button type="button" aria-expanded={more} onClick={() => setMore(!more)} className="flex w-full items-center justify-between rounded-md text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
-                        <span>{more ? "Back to the players" : `${version ? `v${version}, ` : ""}${seconds} seconds, ${seed ? `seed ${seed}` : "random seed"}`}</span><ChevronDownIcon className={cn("size-4 transition-transform", more && "rotate-180")} />
-                    </button>
+                <div className="mt-auto">
+                    {more ? <Button variant="secondary" className="w-full" onClick={() => setMore(false)}><ArrowLeftIcon data-icon="inline-start" />Back to the players</Button> : (
+                        <Action icon={SlidersHorizontalIcon} name="Change the settings" note={`${version ? `v${version}, ` : ""}${seconds} seconds, ${seed ? `seed ${seed}` : "random seed"}`} className="w-full" onClick={() => setMore(true)}>
+                            <ChevronRightIcon className="text-foreground/70" />
+                        </Action>
+                    )}
                 </div>
             </CardContent>
         </Card>
@@ -181,7 +192,7 @@ function Running({ g, run }: { g: Game; run: Run }) {
 /** The mean of each version, over games of the same length as the newest one's. */
 function Scores({ g, d }: { g: Game; d: Detail }) {
     const measured: Version[] = d.profiles.filter((v) => v.results).sort((a, b) => a.version - b.version);
-    const length: number | undefined = measured[0]?.results?.gameSeconds;
+    const length: number | undefined = measured[measured.length - 1]?.results?.gameSeconds;
     const rows = measured.filter((v) => v.results!.gameSeconds === length).map((v) => ({ v: v.version, mean: v.results!.mean }));
     const top: number = Math.max(1, ...rows.map((r) => r.mean)) * 1.12;
     const x = (i: number): number => (rows.length > 1 ? 3 + (94 * i) / (rows.length - 1) : 50), y = (m: number): number => 100 - (100 * Math.max(0, m)) / top;
@@ -220,25 +231,25 @@ function Ready({ g, d }: { g: Game; d: Detail }) {
     const dialog = (forLive: boolean): void => { if (forLive) { setSetup(g.id, { pace: "realtime" }); } set({ dialog: { name: "train", game: g.id } }); };
     const steps: Array<{ done: boolean; text: string; why?: string; label?: string; act?: () => void }> = [
         { done: true, text: "Added", why: `reads ${d.game.perception.read ? "the game's own state" : ADAPTERS[d.game.perception.adapter] ?? "the game"}` },
-        { done: Boolean(d.active), text: d.active ? "Has rules" : "No rules yet", why: d.active ? `v${d.active.version} in use` : trainRefusal(status, engine, false) || "the first training writes them", label: d.active ? "Train more" : "Train", act: () => dialog(false) },
-        { done: known.length > 0, text: known.length ? "Laya knows it" : "Laya does not know it", why: known.length ? `learnt v${known[0]}` : !d.active ? "after the training" : refusal || "takes about an hour", ...(d.active && !refusal ? { label: known.length ? "Teach again" : "Teach Laya", act: () => void distill(g.id) } : {}) },
-        { done: !live, text: live ? "Not in real time yet" : "Plays in real time", why: live ? (!d.game.configs && d.live.why) || live : `with Laya${liveVersion ? `, v${liveVersion}` : ""}`, ...(teachLive ? { label: `Teach Laya v${liveVersion}`, act: () => void distill(g.id, liveVersion) } : live && d.active ? { label: "Train for it", act: () => dialog(true) } : {}) },
+        { done: Boolean(d.active), text: d.active ? "Has rules" : "No rules yet", why: d.active ? `v${d.active.version} in use, training looks for a better one` : trainRefusal(status, engine, false) || "the first training writes them", label: d.active ? "Train more" : "Train", act: () => dialog(false) },
+        { done: known.length > 0, text: known.length ? "Laya knows it" : "Laya has not learnt it", why: known.length ? `learnt v${known[0]}` : !d.active ? "after the training" : refusal || "a small local model, about an hour", ...(d.active && !refusal ? { label: known.length ? "Teach again" : "Teach Laya", act: () => void distill(g.id) } : {}) },
+        { done: !live, text: live ? "Not in real time yet" : "Plays in real time", why: live ? (!d.game.configs && d.live.why) || live : `with Laya${liveVersion ? `, v${liveVersion}` : ""}`, ...(teachLive ? { label: `Teach Laya v${liveVersion}`, act: () => void distill(g.id, liveVersion) } : live && d.active ? { label: "Train for real time", act: () => dialog(true) } : {}) },
     ];
     return (
         <Card>
-            <CardHeader><CardTitle className="font-medium">How far it is</CardTitle></CardHeader>
+            <CardHeader><CardTitle className="font-medium">What is done, what is next</CardTitle></CardHeader>
             <CardContent><ul className="flex flex-col divide-y">{steps.map((s) => (
                 <li key={s.text} className="flex items-center gap-3 py-3 first:pt-0 last:pb-0">
                     <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm bg-muted", s.done && "bg-primary text-primary-foreground")}>{s.done && <CheckIcon className="size-3.5" strokeWidth={3} />}</span>
                     <span className="flex min-w-0 flex-1 flex-col"><span className="text-sm font-medium">{s.text}</span><span className="text-[0.8rem] text-muted-foreground">{s.why}</span></span>
-                    {s.label && <Button size="sm" variant="secondary" disabled={busy} onClick={s.act}>{s.label}</Button>}
+                    {s.label && <Button size="sm" variant="secondary" disabled={busy} onClick={s.act}><GraduationCapIcon data-icon="inline-start" className="text-primary" />{s.label}</Button>}
                 </li>))}</ul></CardContent>
         </Card>
     );
 }
 
 function Overview({ g, d, mine }: { g: Game; d: Detail; mine: Run | null }) {
-    const keys: string[] = [...new Set((d.active?.actions ?? []).flatMap((a) => (a.click ? ["Click"] : a.keys ?? [])))].slice(0, 8);
+    const keys: string[] = [...new Set((d.active?.actions ?? []).flatMap((a) => (a.click || a.clickOn ? ["Click"] : a.keys ?? [])))].slice(0, 8);
     return (
         <div className="flex flex-col gap-5">
             {mine && <><Episodes run={mine} /><Log run={mine} /></>}
@@ -248,7 +259,7 @@ function Overview({ g, d, mine }: { g: Game; d: Detail; mine: Run | null }) {
                 <Card className="lg:col-span-2">
                     <CardHeader><CardTitle className="font-medium">How it is played</CardTitle>{d.game.credits && <CardDescription>{d.game.credits}</CardDescription>}</CardHeader>
                     <CardContent className="flex flex-col gap-5">
-                        <p className="max-w-[80ch] leading-relaxed text-muted-foreground">{d.game.goal}</p>
+                        <p className="max-w-[80ch] leading-relaxed text-muted-foreground">{d.game.goal || "Nobody wrote it. The trainer writes it at the first training."}</p>
                         <div className="flex flex-wrap items-center gap-2">{keys.map((k) => <kbd key={k} className="rounded-md border bg-muted px-2.5 py-1 font-sans text-xs font-medium">{k}</kbd>)}{/^https?:/.test(d.game.url) && <a href={d.game.url} target="_blank" rel="noreferrer" className="ml-auto rounded-md text-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring">Open the game's page</a>}</div>
                     </CardContent>
                 </Card>

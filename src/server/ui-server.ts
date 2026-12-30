@@ -61,12 +61,12 @@ import { MAX_CASE_SECONDS, MAX_CASES } from "../edge/prompts";
 import { reportWithoutLow } from "../edge/report";
 import { EdgeReport } from "../edge/types";
 import { PageReaderWriter, PROBE_BOOT_MS, ReaderProposal } from "../reader/page-reader";
-import { FindStartOptions, FoundStart, StartFinder } from "../reader/start-finder";
 import { DecisionLog } from "../run/decision-log";
 import { customScriptOf, playGame } from "../run/play";
 import { ImproveTracker, LayaTrainingTracker, ProgressTracker, RunProgress } from "../run/progress";
 import { CheckSummary, RunKind, RunRecord, RunStatus, RunStore, summarizeEpisode } from "../run/runs";
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
+import { gameLooks } from "../train/ready";
 import { layaToTeach, trainFor, TrainForResult } from "../train/train-for";
 import { Decider, Trainer, TrainOptions, TrainResult } from "../train/trainer";
 import { bindHost, hostAllowed, originAllowed, reachableHost, requestPath, serveFile, serveVideo } from "./http-guards";
@@ -746,6 +746,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 const result: TrainForResult = await trainFor(
                     {
                         library,
+                        ...gameLooks({ openBrowser, ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal) }),
                         train: (o: TrainOptions): Promise<TrainResult> => new Trainer({ library, engine, openBrowser, trainer: config.trainer }).train(o),
                         distill: (o: DistillOptions): Promise<DistillResult> =>
                             new Distiller({
@@ -1081,8 +1082,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                             openBrowser,
                             python: config.layaRuntime.python,
                         }).distill(o),
-                    findStart: (o: FindStartOptions): Promise<FoundStart> =>
-                        new StartFinder({ openBrowser, ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal) }).find(o),
+                    ...gameLooks({ openBrowser, ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal) }),
                     distillDefaults: { teacher: TeacherKind.RULES, minRows: 12_000, gameSeconds, parallel: 2, epochs: 1, port: config.layaRuntime.port },
                 }).improve({
                     gameId: game.id,

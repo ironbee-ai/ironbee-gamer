@@ -20,7 +20,7 @@ export interface Version {
     version: number; createdAt: string; origin: string; note?: string; results?: Results; tests: number;
     hasTeacher: boolean; lagAware: boolean; liveOnly: boolean; source: string; active: boolean;
 }
-export interface Action { id: string; description: string; keys?: string[]; click?: unknown }
+export interface Action { id: string; description: string; keys?: string[]; click?: unknown; clickOn?: string }
 export interface Profile {
     version: number; instructions: string; actions: Action[]; decideOn: string; tickMs: number; maxHoldMs?: number; askWhen?: string;
     extractor: string; teacher?: string; tests: Array<{ why?: string; window: string; ticks: number | number[]; expect: string }>; results?: Results;

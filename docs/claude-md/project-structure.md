@@ -33,13 +33,18 @@ src/
   library/store.ts          Library: built-in + user roots, versions, active, windows, files, import/export
   hf-library/               the Hugging Face library: export (what plays a game, paths scrubbed), push (hf upload), client (HTTPS + sha256), pull (into the library)
   reader/page-reader.ts     PageReaderWriter: the trainer writes a page expression for the game's own state, checked on the page
+  reader/bundle.ts          what a page's scripts say without running them: the game's own part of a big build, the globals set, the options of the address
+  train/ready.ts            readyGame: before any training, the way in found and how it is played written, saved with the game
+  reader/goal-writer.ts     GoalWriter: how a game is played, written by the trainer at a first training when it was left empty
   reader/start-finder.ts    StartFinder: the trainer finds the way into a game's play (title, menus, a name, loading), checked on a fresh load
   reader/score-reader.ts    ScoreReaderWriter: the trainer writes an Android game's score expression from its screen's text (ocr), checked on the screens read
   play/
     player.ts               Player: episodes, the step loop, fruitless marking, askWhen, pace, evidence, decide(); plan mode's loop
     plan.ts                 plan mode: slot questions, the PLAN instructions, planInputs (one change per plan)
+    film.ts                 a play's recording put back on the game's clock (an .mp4 in its place; ffmpeg)
     rounds.ts               a game waiting between rounds taken on (keys let go, its resume, 3 in a row at most); inputSteps (a start or resume sequence, a holdFrom step's keys let go by the next) — shared with run/check.ts
     guard.ts                guardState (advice stripping), stateSignature
+    setbacks.ts             what goes wrong while the game goes on (`setbackWhen`), watched for training
     sandbox.ts              Extractor / Predicate / Teacher in isolated V8 contexts
   train/
     trainer.ts              Trainer: setup (new game) + tuning iterations + windows + acceptance

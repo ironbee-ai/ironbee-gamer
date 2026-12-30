@@ -34,6 +34,8 @@ function Wizard({ close }: { close: () => void }) {
     const [looking, setLooking] = useState("");
     const [reader, setReader] = useState<Reader | null>(null);
     const [reading, setReading] = useState<{ since: number; phase: string } | null>(null);
+    /** Why the game's code is not read; empty: it is, it is being read, or nothing was opened yet. */
+    const [unread, setUnread] = useState("");
     const [found, setFound] = useState<InputStep[] | null>(null);
     const [note, setNote] = useState("");
     const [problem, setProblem] = useState("");
@@ -57,7 +59,7 @@ function Wizard({ close }: { close: () => void }) {
         job.current++;
         // What the reader of the page before filled in goes with it.
         setD((x) => ({ ...x, ...(found ? { start: "none" as const } : {}), click: null, ...(reader?.score && !touched.current.score ? { scoring: "state" as const, expression: "" } : {}), ...(reader?.goal && !touched.current.goal ? { goal: "" } : {}) }));
-        setProbe(null); setPicture(""); setApk(null); setReader(null); setReading(null); setFound(null); setNote(""); setProblem(""); setLooking("");
+        setProbe(null); setPicture(""); setApk(null); setReader(null); setReading(null); setFound(null); setNote(""); setProblem(""); setLooking(""); setUnread("");
     };
     const open = async (): Promise<void> => {
         const url: string = d.url.trim();
@@ -74,6 +76,8 @@ function Wizard({ close }: { close: () => void }) {
             setProbe(got.probe);
             setPicture(got.screenshot ? `${got.screenshot}?t=${Date.now()}` : "");
             setD((x) => ({ ...x, name: x.name || (got.probe.title ?? "").slice(0, 60), id: x.id || idOfUrl(url) }));
+            // Its own state is the best a game can be read by: the trainer goes to its code without being asked.
+            if (trainerOff) { setUnread(`the trainer is not ready: ${status?.trainer.detail ?? "its CLI was not found"}`); } else { void read(url, got.probe); }
         } catch (e) {
             if (mine === look.current) { setProblem(words(e)); }
         }
@@ -114,18 +118,18 @@ function Wizard({ close }: { close: () => void }) {
             if (touched.current.score) { left.push("a score"); } else { Object.assign(part, { scoring: "expression", expression: r.score }); filled.push("the score"); }
         }
         if (r.goal) {
-            if (touched.current.goal) { left.push("how it is played"); } else { part.goal = r.goal; filled.push("how it is played (read it, and correct it where it is wrong)"); }
+            if (touched.current.goal) { left.push("how it is played"); } else { part.goal = r.goal; filled.push("how it is played"); }
         }
         put(part);
         setReader(r);
-        setNote(["The trainer can read the game's own state now.", filled.length ? `It filled in ${filled.join(", ")}.` : "", left.length ? `It also found ${left.join(", ")}, but what you chose is kept.` : ""].filter(Boolean).join(" "));
+        setNote(["The game's own state is read now.", r.url ? `It opens at ${r.url}, so the game is added with that address.` : "", filled.length ? `It filled in ${filled.join(", ")}.` : "", left.length ? `It also found ${left.join(", ")}, but what you chose is kept.` : ""].filter(Boolean).join(" "));
     };
-    const read = async (): Promise<void> => {
+    const read = async (url: string, page: Probe | null): Promise<void> => {
         const mine: number = ++job.current;
-        setProblem(""); setNote("");
+        setProblem(""); setNote(""); setUnread("");
         setReading({ since: Date.now(), phase: "" });
         try {
-            const { reader: begun } = await api<{ reader: { id: string } }>("POST", "/api/reader", { url: d.url.trim(), ...(probe?.viewport ? { viewport: probe.viewport } : {}) });
+            const { reader: begun } = await api<{ reader: { id: string } }>("POST", "/api/reader", { url, ...(page?.viewport ? { viewport: page.viewport } : {}) });
             for (;;) {
                 await new Promise((resolve) => setTimeout(resolve, 3000));
                 if (mine !== job.current) { return; }
@@ -140,11 +144,11 @@ function Wizard({ close }: { close: () => void }) {
                 break;
             }
         } catch (e) {
-            if (mine === job.current) { setProblem(words(e)); }
+            if (mine === job.current) { setUnread(words(e)); }
         }
         if (mine === job.current) { setReading(null); }
     };
-    const stopReading = (): void => { job.current++; setReading(null); setNote("Stopped. The game is read as it is drawn, unless the trainer reads its code again."); };
+    const stopReading = (): void => { job.current++; setReading(null); setUnread("you stopped it"); };
     const chooseStart = (part: Partial<Draft>): void => { touched.current.start = true; setFound(null); setProblem(""); put(part); };
     const pick = (e: MouseEvent<HTMLImageElement>): void => {
         if (step !== 1 || !target) { return; }
@@ -160,13 +164,13 @@ function Wizard({ close }: { close: () => void }) {
     /** What a step still waits for, or refuses; empty: it can go on. */
     const missing = (n: number): string => {
         if (n === 0) {
-            return apk ? "" : looking ? "It is being read." : !probe ? "Open the page first, or choose an APK." : verdictOf(probe).ok || reader ? "" : reading ? "The trainer is reading the game's code." : "Let the trainer read the game's code first.";
+            return apk ? "" : looking ? "It is being read." : !probe ? "Open the page first, or choose an APK." : verdictOf(probe).ok || reader ? "" : reading ? "The trainer is reading the game's code." : "The game's code has to be read first.";
         }
         if (n === 1) {
             return apk ? "" : !between(d.loading || "0", 0, 20, false) ? "Loading time must be from 0 to 20 seconds." : d.start === "click" && !target ? "Nothing on this page takes a click. Choose a key, or that it starts by itself." : d.start === "click" && !d.click ? "Click the picture where the game is started." : "";
         }
         if (n === 2) {
-            const empty: string[] = [...(d.name.trim() ? [] : ["a name"]), ...(d.id.trim() ? [] : ["an id"]), ...(d.goal.trim() ? [] : ["how it is played"])];
+            const empty: string[] = [...(d.name.trim() ? [] : ["a name"]), ...(d.id.trim() ? [] : ["an id"])];
             return d.id.trim() && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(d.id.trim()) ? "The id takes lowercase letters, digits and dashes." : !between(d.seconds, 5, 600, true) ? "Seconds must be a whole number from 5 to 600." : d.scoring === "expression" && !d.expression.trim() ? "Write the expression, or let the trainer read the score." : empty.length ? `It still needs ${empty.join(", ")}.` : "";
         }
         return reading ? "The trainer is still reading the game's code. Step 1 shows how far it is." : d.trainNow && busy ? "Something is running now. Turn off training now, or wait for its end." : d.trainNow && !between(d.rounds, 1, 20, true) ? "Rounds must be a whole number from 1 to 20." : d.trainNow ? trainRefusal(status, d.engine, d.live && d.engine !== "jev") : "";
@@ -194,6 +198,8 @@ function Wizard({ close }: { close: () => void }) {
 
     const at: Point | null = d.click;
     const verdict = probe && verdictOf(probe);
+    /** What reading the code came to, in words; how the game is read without it, said wherever it matters. */
+    const less: string = !unread || reader ? "" : `The game's code is not read: ${unread.replace(/\.$/, "")}. ${verdict?.ok ? `The game is read ${probe?.suggested === "pixels" ? "by its pixels" : "as it is drawn"} instead, which is less exact.` : "This game cannot be read without it."}`;
     return (
         <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 0 && !probe && !apk) { void open(); } else if (!waits) { if (step === 3) { void save(); } else { move(1); } } }}>
             <ol className="grid grid-cols-4 gap-2 text-[0.8rem]">{STEPS.map((name, n) => <li key={name} aria-current={n === step ? "step" : undefined} className={cn("border-t-2 pt-2 text-muted-foreground", n <= step && "border-primary text-foreground")}>{n + 1}. {name}</li>)}</ol>
@@ -201,11 +207,12 @@ function Wizard({ close }: { close: () => void }) {
                 <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={Boolean(looking) || !d.url.trim()} onClick={() => void open()}>Open it</Button></div></Field>
                 {!probe && <Field><FieldLabel htmlFor="apk">Or an Android game</FieldLabel><Input id="apk" type="file" accept=".apk,application/vnd.android.package-archive" onChange={(e) => void upload(e.target.files?.[0])} /><FieldDescription>Its APK file. It is played on the emulator.</FieldDescription></Field>}
                 {looking && <p role="status" className="text-sm text-muted-foreground">{looking}</p>}
-                {verdict && <p className={cn("text-sm leading-relaxed", verdict.ok ? "text-foreground" : "text-destructive")}>{verdict.text}</p>}
+                {verdict && (verdict.ok || !(reading || reader)) && <p className={cn("text-sm leading-relaxed", verdict.ok ? "text-foreground" : "text-destructive")}>{verdict.text}</p>}
+                {verdict && !verdict.ok && (reading || reader) && <p className="text-sm leading-relaxed">{reader ? "It is read by its own code." : "Nothing is drawn on a canvas here. The game's own code is being looked at."}</p>}
                 {apk && <p className="text-sm leading-relaxed">An Android game: {apk.label || apk.package}. It is read by {apk.unity ? "its own objects" : "its screen"}, and the trainer finds the way in when it is first trained.{!apk.runsHere && <span className="text-destructive"> It is built for {apk.abis.join(", ")}, not {apk.abi}: the emulator may not run it.</span>}</p>}
                 {probe && <div className="flex items-start gap-4 rounded-md border p-4">
-                    <div className="flex flex-1 flex-col gap-1 text-sm"><p className="font-medium">Let the trainer read the game's code</p><p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}` : trainerOff ? `The trainer is not ready: ${status?.trainer.detail}` : "It then knows where things are, the score and the end of a game. It takes a few minutes, and you can go on meanwhile."}</p></div>
-                    <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read())}>{reading ? "Stop" : reader ? "Read again" : "Read it"}</Button>
+                    <div className="flex flex-1 flex-col gap-1 text-sm"><p className="font-medium">{reading ? "Reading the game's code" : reader ? "The game's code is read" : "The game's code is not read"}</p><p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}. You can go on meanwhile.` : reader ? "It knows where things are, the score and the end of a game." : less}</p></div>
+                    <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read(d.url.trim(), probe))}>{reading ? "Stop" : reader ? "Read again" : "Try again"}</Button>
                 </div>}
             </FieldGroup>}
             {step === 1 && <FieldGroup className="gap-4">
@@ -224,7 +231,7 @@ function Wizard({ close }: { close: () => void }) {
                     <Field><FieldLabel htmlFor="name">Name</FieldLabel><Input id="name" value={d.name} onChange={(e) => put({ name: e.target.value })} /></Field>
                     <Field><FieldLabel htmlFor="id">Id</FieldLabel><Input id="id" placeholder="my-game" value={d.id} onChange={(e) => put({ id: e.target.value })} /></Field>
                 </div>
-                <Field><FieldLabel htmlFor="goal">How is it played?</FieldLabel><Textarea id="goal" rows={3} placeholder="The keys, the aim, and when it ends" value={d.goal} onChange={(e) => { touched.current.goal = true; put({ goal: e.target.value }); }} /></Field>
+                <Field><FieldLabel htmlFor="goal">How is it played? <span className="font-normal text-muted-foreground">Optional</span></FieldLabel><Textarea id="goal" rows={3} placeholder="The keys, the aim, and when it ends" value={d.goal} onChange={(e) => { touched.current.goal = e.target.value.trim() !== ""; put({ goal: e.target.value }); }} /><FieldDescription>{d.goal.trim() && !touched.current.goal ? "Written from the game's code. You can change it." : d.goal.trim() ? "Your words are used." : reading ? "Left empty, it is filled in when the game's code is read." : "Left empty, the trainer writes it at the first training."}</FieldDescription></Field>
                 <Radios label="Who reads the score" value={d.scoring} onChange={(scoring) => { touched.current.score = true; put({ scoring }); }} items={[{ value: "state", label: "The trainer reads the score" }, { value: "expression", label: "I know where the page keeps it", off: Boolean(apk) }]} />
                 {d.scoring === "expression" && <Field><FieldLabel htmlFor="expression">Page expression</FieldLabel><Textarea id="expression" rows={2} spellCheck={false} className="font-mono text-xs" placeholder="({ over: game.over, score: game.score })" value={d.expression} onChange={(e) => { touched.current.score = true; put({ expression: e.target.value }); }} /></Field>}
                 <div className="grid grid-cols-2 gap-4">
@@ -243,6 +250,7 @@ function Wizard({ close }: { close: () => void }) {
                     </div>
                 </>}
             </FieldGroup>}
+            {step > 0 && less && <p role="status" className="text-sm leading-relaxed">{less}</p>}
             {note && <p className="text-sm leading-relaxed text-muted-foreground">{note}</p>}
             {problem && <p role="alert" className="text-sm leading-relaxed text-destructive">{problem}</p>}
             <div className="flex items-center gap-3 border-t pt-4">

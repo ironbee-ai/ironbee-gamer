@@ -182,6 +182,8 @@ export interface StepRequest {
      * game's canvas — "Play", "New game", a name field to type into. Before `type` and `press`.
      */
     clickOn?: string;
+    /** With `clickOn`: an element that is not shown is no error, nothing is clicked (an action in play, not a step of the way in). */
+    ifShown?: boolean;
     /**
      * Text typed into what has the focus, a key at a time — after `clickOn`, before `press`: a step clicks a name field, types
      * the name and presses Enter. Printable ASCII.
@@ -201,6 +203,11 @@ export interface StepRequest {
     advanceMs?: number;
     /** Real time to wait after the input, before `advanceMs`, the clock still frozen (whole ms): what runs in real time (a CSS animation) ends at the same game time. */
     waitMs?: number;
+    /**
+     * After the input and the game time, waits (real time, a few seconds at most) for what the page is still loading: game time
+     * runs faster than the network, so a picture taken at once may lack what a player would see long since.
+     */
+    settle?: boolean;
     /** Reads the raw input and the score after (default true). */
     observe?: boolean;
     /** An Android game: its screen's text read now (StepResult.ocr), whatever the score asks for. */

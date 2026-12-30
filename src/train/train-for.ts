@@ -5,7 +5,8 @@
  *   - Laya: the rules as code trained, then Laya taught the version kept (a distillation). Laya with no model of the
  *     version it is to play yet is taught that version, nothing trained: what is missing is Laya's, not the rules'.
  * Train with something to check (src/improve/: a version, the engine able to play it) builds on the same two steps, with
- * a check before and after them; this is where it starts when there is nothing to check yet.
+ * a check before and after them; this is where it starts when there is nothing to check yet. The game is made ready
+ * first (ready.ts): its way in found, how it is played written when nobody did.
  */
 
 import { DistillOptions, DistillResult } from "../distill/distiller";
@@ -14,11 +15,12 @@ import { EngineKind } from "../engine";
 import { LIVE_LATENCY, offeredConfig, playConfigs } from "../game/configs";
 import { GameDefinition, Profile } from "../game/types";
 import { Library } from "../library/store";
+import { GameLooks, readyGame } from "./ready";
 import { Decider, TrainHooks, TrainOptions, TrainResult } from "./trainer";
 
 import path from "path";
 
-export interface TrainForDeps {
+export interface TrainForDeps extends GameLooks {
     library: Library;
     train(options: TrainOptions): Promise<TrainResult>;
     distill(options: DistillOptions): Promise<DistillResult>;
@@ -70,7 +72,12 @@ export function layaToTeach(library: Library, game: GameDefinition, live: boolea
 
 export async function trainFor(deps: TrainForDeps, options: TrainForOptions): Promise<TrainForResult> {
     const library: Library = deps.library;
-    const game: GameDefinition = library.game(options.gameId);
+    const game: GameDefinition = await readyGame(library, deps, options.gameId, {
+        workDir: options.workDir,
+        ...(options.signal ? { signal: options.signal } : {}),
+        onLog: (line: string): void => options.hooks?.train?.onLog?.(line),
+        onPhase: (detail: string): void => options.hooks?.train?.onPhase?.(detail),
+    });
     const laya: boolean = options.engine === EngineKind.LAYA;
     // Trained for real time (the UI's way, or the CLI's own options), Laya is to play the version its live config pins.
     const live: boolean = options.realtime === true || options.trainOptions?.realtime === true;

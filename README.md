@@ -203,7 +203,7 @@ The library has two roots that act as one:
 ```
 <game>/game.json            how to reach, start and measure it — never how to play it
 <game>/profiles/v<N>.json   how to play it: extractor, rules, actions, timing, regression tests, results
-<game>/windows/<id>.json    raw frames before a failure, replayed offline by the regression tests
+<game>/windows/<id>.json    raw frames before a failure or a setback, replayed offline by the regression tests
 <game>/samples/…            what training looked at (a raw sample, sprite crops, a screenshot)
 <game>/decisions/*.jsonl    the engine's decisions while playing: distillation data for Laya
 <game>/laya/<name>/         a Laya checkpoint fine-tuned on this game (v<profile>-<hash>-r<round>, ~650 MB)
@@ -245,19 +245,21 @@ file (played on the emulator: [docs/claude-md/android.md](docs/claude-md/android
    will be read: a 2D canvas, Phaser, PixiJS, Cocos or Three.js by a generic adapter (a Three.js game by
    its 3D scene: the objects nearest the camera, where each shows, and the page's text over it). Any other canvas
    (WebGL from another engine, a bundled one) can be read by its pixels — a small colour grid
-   each step, which works for anything but is less exact. Better, **let the trainer read the
-   game's code**: it reads the page's scripts and writes one expression that returns the game's
-   own state, which is checked on the page before it is offered. It takes a few minutes, and it
-   works for any game whose state JavaScript can reach. While it is being written the dialog shows
-   the step it is on and its time so far; you can go on to the other steps meanwhile, and **Add the
-   game** waits for it (or **Stop** lets go of it).
+   each step, which works for anything but is less exact. So **the trainer reads the game's code by itself**
+   as soon as the page is open: it reads the page's scripts (of a big bundle, the game's own part)
+   and writes one expression that returns the game's own state, which is checked on the page. A game
+   that opens its state only with an option in its address (`?test`) is added with that address. It
+   takes a few minutes, and it works for any game whose state JavaScript can reach. Meanwhile the
+   dialog shows the step it is on and its time so far; you can go on to the other steps, and **Add
+   the game** waits for it (or **Stop** lets go of it). When the code cannot be read, the dialog says
+   why, and how the game is read instead.
 2. **Start.** It starts by itself, on a key, or on a click you place on the page's screenshot. A game with more on its
    way in (a title, "New game", an episode and a difficulty, a nickname, a loading screen) needs nothing more: the first
    **Train** has the trainer find the way into play first — it reads each screen, names the next key, click or text, then
    checks the steps on a fresh load — and saves them as the game's start. `ibgamer start <game>` does it by itself.
-3. **Game.** Its name, how to play it in the game's own words — needed: it is what the trainer and
-   the engine are told the game is; the trainer proposes it when it read the game's code, for you
-   to check — and the score: read by the trainer from what it perceives, or a page expression you
+3. **Game.** Its name, how to play it, and the score. How to play is optional: leave it empty and the
+   trainer writes it, from the game's code when it could read it, else at the first training by trying
+   the controls and reading the screens. What you write yourself is kept. The score: read by the trainer from what it perceives, or a page expression you
    know. A **Next** that stays grey says what it waits for.
 4. **Player.** The rules as code, Laya (local, fast; the trainer writes the rules as code and Laya learns them) or
    Jev (hosted; reads the rules as text). Training can start right away.
@@ -346,7 +348,8 @@ measure. That measure is self-reported, so a tuner could inflate it.
 ```
 play the best version on fixed seeds (several games at once)
   → evidence: scores, the last decisions before each end, end screens,
-    the raw frames before each failure (saved as windows), things perceived for the first time
+    the raw frames before each failure and each setback (a fall, a lost life: the game goes on),
+    things perceived for the first time
   → the trainer writes a new version + regression tests that pin its fix down
   → it must pass every regression test offline (one repair round)
   → it plays the same seeds → kept only if its mean is higher

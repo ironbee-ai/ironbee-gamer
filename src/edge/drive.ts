@@ -112,6 +112,7 @@ export function actionInput(action: GameAction | undefined, fresh: boolean): Ste
         ...(action?.pointer ? { pointer: action.pointer } : {}),
         ...(action?.click && fresh ? { click: action.click } : {}),
         ...(action?.swipe && fresh ? { swipe: action.swipe } : {}),
+        ...(action?.clickOn && fresh ? { clickOn: action.clickOn, ifShown: true } : {}),
     };
 }
 
