@@ -6,12 +6,13 @@ import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
+import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, coverOf, fileOf, wideOf, type Detail, type Engine, type Episode, type Game, type Pace, type Run, type Stage as Step, type Version } from "@/lib/api";
 import { bestOf, capital, clock, dayTime, endOf, faults, isTrained, num, plural, score, testOf, unit } from "@/lib/format";
 import { distillRefusal, engineName, ENGINES, fallbackEngine, isLive, learnt, offered, trainRefusal, versionFor, whyNever, whyNot } from "@/lib/play";
 import { go } from "@/lib/route";
-import { complain, dismiss, distill, doing, get, loadDetail, play, set, setSetup, stop, useStore, wantedEngine } from "@/lib/store";
+import { complain, dismiss, distill, doing, get, loadDetail, play, set, setSetup, stop, useStore, wantedEngine, watchFrames } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Choice, Radios } from "@/parts/choice";
 import { Report } from "@/parts/report";
@@ -20,20 +21,24 @@ import { RunsTable } from "@/parts/runs-table";
 import { Screen } from "@/parts/screen";
 import { donePart } from "@/parts/shell";
 import { Versions } from "@/parts/versions";
+import { Loading, Since, stepOf, stepSince } from "@/parts/working";
 
 const CLOCKS: Array<{ value: Pace; label: string }> = [{ value: "watch", label: "Waits for each decision" }, { value: "turn", label: "As fast as it can" }, { value: "realtime", label: "Real time, never waits" }];
 /** The run in progress, or just over, of this game. */
 const useMine = (id: string): Run | null => useStore((s) => (s.run?.gameId === id ? s.run : null));
 
-/** Since when a run waits for its first picture, in seconds. */
-function useSeconds(since: number, on: boolean): number {
-    const [now, setNow] = useState(Date.now());
+/** No picture has come for a while: the trainer writes, the numbers are tried, the next game loads. */
+function useQuiet(on: boolean): boolean {
+    const [quiet, setQuiet] = useState(false);
     useEffect(() => {
         if (!on) { return; }
-        const timer = setInterval(() => setNow(Date.now()), 1000);
-        return () => clearInterval(timer);
+        let timer: ReturnType<typeof setTimeout>;
+        const wait = (): void => { clearTimeout(timer); timer = setTimeout(() => setQuiet(true), 2500); };
+        const stopWatching = watchFrames(() => { setQuiet(false); wait(); });
+        wait();
+        return () => { clearTimeout(timer); stopWatching(); setQuiet(false); };
     }, [on]);
-    return Math.max(0, Math.round((now - since) / 1000));
+    return quiet;
 }
 
 function Stage({ g }: { g: Game }) {
@@ -42,14 +47,15 @@ function Stage({ g }: { g: Game }) {
     const on: boolean = run?.status === "running";
     // A play has begun with its first reading: until then its page loads, though pictures of it come.
     const begun = useStore((s) => (s.run?.kind === "play" ? s.tick !== null : s.seen));
-    const waiting: number = useSeconds(run?.startedAt ?? 0, on && !begun);
+    const quiet: boolean = useQuiet(on && run?.kind !== "play");
+    const waits: boolean = on && (!begun || quiet);
     const last: Episode | undefined = run?.episodes[run.episodes.length - 1];
-    const words: string = !run ? "" : on ? (begun ? "" : `${capital(run.phase)}, ${waiting} s`) : run.status === "failed" ? `It failed. ${run.error ?? run.phase}` : run.kind === "play" && last ? `${endOf(last)}, ${score(g.scoreLabel, last.score)}` : run.status === "stopped" ? "Stopped" : "";
+    const words: string = !run ? "" : on ? (waits ? stepOf(run) : "") : run.status === "failed" ? `It failed. ${run.error ?? run.phase}` : run.kind === "play" && last ? `${endOf(last)}, ${score(g.scoreLabel, last.score)}` : run.status === "stopped" ? "Stopped" : "";
     const end: string | undefined = run && !on && last?.endScreenshot ? fileOf(run.id, last.endScreenshot) : undefined;
     return (
         <figure className="relative aspect-video overflow-hidden rounded-md bg-black/55 ring-1 ring-border">
-            {run && seen ? <Screen key={run.id} name={g.name} /> : <img src={end ?? (g.wide ? wideOf(g.id) : coverOf(g.id))} alt={g.name} className={cn("size-full", end || !g.wide ? "object-contain" : "object-cover", on && "opacity-45")} />}
-            {words && <figcaption role={run?.status === "failed" ? "alert" : "status"} className="absolute bottom-4 left-4 max-w-[calc(100%-2rem)] rounded-md bg-black/80 px-3 py-2 text-sm text-white">{words}</figcaption>}
+            {run && seen ? <div className={cn("size-full transition-opacity duration-300", waits && "opacity-45")}><Screen key={run.id} name={g.name} /></div> : <img src={end ?? (g.wide ? wideOf(g.id) : coverOf(g.id))} alt={g.name} className={cn("size-full", end || !g.wide ? "object-contain" : "object-cover", on && "opacity-45")} />}
+            {words && <figcaption role={run?.status === "failed" ? "alert" : "status"} className="absolute bottom-4 left-4 max-w-[calc(100%-2rem)] rounded-md bg-black/80 px-3 py-2 text-sm text-white">{run && waits ? <span className="flex items-center gap-2.5"><Spinner />{words}<Since since={stepSince(run)} className="text-white/70" /></span> : words}</figcaption>}
         </figure>
     );
 }
@@ -68,6 +74,7 @@ function Setup({ g, d }: { g: Game; d: Detail }) {
     const s = useStore((x) => x.setups[g.id]);
     const wanted: Engine = useStore((x) => wantedEngine(x, g.id));
     const busy = useStore((x) => x.run?.status === "running");
+    const starting = useStore((x) => x.starting === g.id);
     const [more, setMore] = useState(false);
     const picked: number | undefined = s?.version;
     const { engine, pace } = fallbackEngine(d, status, wanted, s?.pace, picked);
@@ -92,7 +99,7 @@ function Setup({ g, d }: { g: Game; d: Detail }) {
                     </FieldGroup>
                 )}
                 <div className="flex flex-col gap-3">
-                    <Button size="lg" className="w-full" disabled={Boolean(refused) || busy} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
+                    <Button size="lg" className="w-full" disabled={Boolean(refused) || busy} busy={starting} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
                     {!more && <div className="grid grid-cols-2 gap-3">
                         <Action icon={GraduationCapIcon} name="Train" note="Play better" disabled={busy} onClick={() => dialog("train")} />
                         <Action icon={BugIcon} name="Test" note="Look for faults" disabled={busy} onClick={() => dialog("test")} />
@@ -143,9 +150,10 @@ function Reading({ g, run }: { g: Game; run: Run }) {
 const Stages = ({ run }: { run: Run }) => (
     <ol className="flex flex-col gap-0.5">
         {run.progress!.stages.map((s: Step, i) => (
-            <li key={s.label} className={cn("flex items-center gap-3 rounded-md p-2", s.state === "current" && run.status === "running" && "bg-accent")}>
-                <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm bg-muted text-xs font-medium tabular-nums", s.state === "done" && "bg-primary text-primary-foreground")}>{s.state === "done" ? <CheckIcon className="size-3.5" strokeWidth={3} /> : i + 1}</span>
-                <span className="flex min-w-0 flex-1 flex-col"><span className={cn("truncate text-sm font-medium", s.state !== "current" && s.state !== "done" && "text-muted-foreground")}>{s.label}</span>{s.detail && <span className="truncate text-[0.8rem] text-muted-foreground tabular-nums">{s.detail}</span>}</span>
+            <li key={s.label} className={cn("flex items-center gap-3 rounded-md p-2", s.state === "current" && run.status === "running" && "items-start bg-accent")}>
+                <span className={cn("flex size-6 shrink-0 items-center justify-center rounded-sm bg-muted text-xs font-medium tabular-nums", s.state === "done" && "bg-primary text-primary-foreground")}>{s.state === "done" ? <CheckIcon className="size-3.5" strokeWidth={3} /> : s.state === "current" && run.status === "running" ? <Spinner /> : i + 1}</span>
+                <span className="flex min-w-0 flex-1 flex-col"><span className={cn("text-sm font-medium", s.state === "current" ? "leading-snug" : "truncate", s.state !== "current" && s.state !== "done" && "text-muted-foreground")}>{s.label}</span>{s.detail && <span className={cn("text-[0.8rem] text-muted-foreground tabular-nums", s.state === "current" ? "leading-snug" : "truncate")}>{capital(s.detail)}</span>}</span>
+                {s.state === "current" && run.status === "running" && <Since since={stepSince(run)} className="self-start pt-0.5 text-[0.8rem] text-muted-foreground" />}
             </li>
         ))}
     </ol>
@@ -155,6 +163,7 @@ const Stages = ({ run }: { run: Run }) => (
 function Running({ g, run }: { g: Game; run: Run }) {
     const on: boolean = run.status === "running";
     const stopping = useStore((s) => s.stopping === run.id);
+    const starting = useStore((s) => s.starting === g.id);
     const cases = run.edge?.results ?? [];
     const over: Record<Run["kind"], string> = { play: "Played", train: "Training done", distill: "Laya has learnt it", test: "Test done" };
     const title: string = on ? doing[run.kind] : run.status === "done" ? over[run.kind] : run.status === "failed" ? "It failed" : "Stopped";
@@ -163,24 +172,24 @@ function Running({ g, run }: { g: Game; run: Run }) {
         <Card className="h-full">
             <CardContent className="flex flex-1 flex-col gap-4">
                 <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-2 text-sm font-medium" role="status">{on && <span className="size-2 rounded-[1px] bg-primary" />}{title}</span>
+                    <span className="flex items-center gap-2 text-sm font-medium" role="status">{on && (run.kind === "test" || !run.progress) && <Spinner />}{title}{on && run.kind !== "play" && <Since since={run.startedAt} className="font-normal text-muted-foreground" />}</span>
                     <span className="text-sm text-muted-foreground tabular-nums">{on && part !== null ? `${Math.round(part)}%` : engineName(run.engine)}</span>
                 </div>
                 {run.kind === "play" && <Reading g={g} run={run} />}
                 {(run.kind === "train" || run.kind === "distill") && <>
-                    {on && part !== null && <Progress value={part} aria-label={title} />}
+                    {on && part !== null && <Progress value={part} className="running" aria-label={title} />}
                     {run.progress && <Stages run={run} />}
-                    <p className="text-sm text-muted-foreground">{on ? run.progress?.eta ?? capital(run.phase) : run.savedVersions?.length ? `It made ${run.savedVersions.map((v) => `v${v}`).join(", ")}.` : run.status === "done" && run.kind === "train" ? "No version scored higher, so nothing changed." : ""}</p>
+                    <p className="text-sm text-muted-foreground">{on ? (run.progress?.eta ? `${capital(run.progress.eta.replace(/^~/, "about "))} left` : run.progress ? "" : capital(run.phase)) : run.savedVersions?.length ? `It made ${run.savedVersions.map((v) => `v${v}`).join(", ")}.` : run.status === "done" && run.kind === "train" ? "No version scored higher, so nothing changed." : ""}</p>
                 </>}
                 {run.kind === "test" && <>
                     <p className="flex flex-col gap-1"><span className="text-[2.75rem] leading-none font-semibold tracking-tight tabular-nums">{faults(cases).length}</span><span className="text-sm text-muted-foreground">faults in {plural(cases.length, "case")} {on ? "so far" : ""}</span></p>
-                    {on && part !== null && <Progress value={part} aria-label="Testing" />}
-                    {on && <p className="text-sm leading-relaxed">{capital(run.phase)}</p>}
+                    {on && part !== null && <Progress value={part} className="running" aria-label="Testing" />}
+                    {on && <p className="flex items-start justify-between gap-3 text-sm leading-relaxed"><span>{capital(run.phase)}</span><Since since={stepSince(run)} className="text-[0.8rem] leading-relaxed text-muted-foreground" /></p>}
                 </>}
                 {run.status === "failed" && <p className="text-sm leading-relaxed text-destructive">{run.error}</p>}
                 <div className="mt-auto flex flex-col gap-3">
-                    {on ? <Button size="lg" variant="destructive" className="w-full" disabled={stopping} onClick={stop}><SquareIcon data-icon="inline-start" className="fill-current" />{stopping ? "Stopping" : "Stop"}</Button> : <>
-                        {run.kind === "test" ? cases.length > 0 && <Button size="lg" onClick={() => { dismiss(); go({ page: "game", id: g.id, tab: "faults" }); }}>See the results</Button> : <Button size="lg" disabled={!g.activeVersion} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />{run.kind === "play" ? "Play again" : "Play it now"}</Button>}
+                    {on ? <Button size="lg" variant="destructive" className="w-full" busy={stopping} onClick={stop}><SquareIcon data-icon="inline-start" className="fill-current" />{stopping ? "Stopping" : "Stop"}</Button> : <>
+                        {run.kind === "test" ? cases.length > 0 && <Button size="lg" onClick={() => { dismiss(); go({ page: "game", id: g.id, tab: "faults" }); }}>See the results</Button> : <Button size="lg" disabled={!g.activeVersion} busy={starting} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />{run.kind === "play" ? "Play again" : "Play it now"}</Button>}
                         <Button variant="secondary" onClick={dismiss}>Back to settings</Button>
                     </>}
                 </div>
@@ -274,7 +283,7 @@ function Faults({ g, item, mine }: { g: Game; item?: string; mine: Run | null })
     if (!run) {
         return <Card><Empty className="py-16"><EmptyHeader><EmptyTitle>Not tested yet</EmptyTitle><EmptyDescription>A test works out the edge cases of the game, tries each one, looks at the pictures and films the faults.</EmptyDescription></EmptyHeader><EmptyContent><Button onClick={() => set({ dialog: { name: "test", game: g.id } })}><BugIcon data-icon="inline-start" />Test {g.name}</Button></EmptyContent></Empty></Card>;
     }
-    return <div className="flex flex-col gap-4"><p className="text-sm text-foreground/75">{run.status === "running" ? "The test is still on. Cases appear here as they are judged." : `From the test of ${dayTime(run.startedAt)}`}</p><Report run={run} item={item} onItem={(id) => go({ page: "game", id: g.id, tab: "faults", item: id })} /></div>;
+    return <div className="flex flex-col gap-4"><p className="flex items-center gap-2.5 text-sm text-foreground/75">{run.status === "running" ? <><Spinner />The test is still on. Cases appear here as they are judged.</> : `From the test of ${dayTime(run.startedAt)}`}</p><Report run={run} item={item} onItem={(id) => go({ page: "game", id: g.id, tab: "faults", item: id })} /></div>;
 }
 
 export function GamePage({ id, tab, item }: { id: string; tab: string; item?: string }) {
@@ -306,7 +315,7 @@ export function GamePage({ id, tab, item }: { id: string; tab: string; item?: st
             </div>
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20.5rem]">
                 <Stage g={g} />
-                {mine ? <Running g={g} run={mine} /> : d ? <Setup g={g} d={d} /> : <Card className="h-full"><p className="m-auto text-sm text-muted-foreground" role="status">Loading</p></Card>}
+                {mine ? <Running g={g} run={mine} /> : d ? <Setup g={g} d={d} /> : <Card className="h-full"><Loading className="m-auto">Loading</Loading></Card>}
             </div>
             <div ref={below} className="scroll-mt-4">
                 <Tabs value={tab} onValueChange={(v) => go({ page: "game", id, tab: String(v) })} className="gap-5">

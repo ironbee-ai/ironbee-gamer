@@ -13,6 +13,7 @@ const pageOf = (r: Run): string => href({ page: "game", id: r.gameId, tab: r.kin
 
 function Hero({ g }: { g: Game }) {
     const test = useStore((s) => testOf(s.runs, g.id));
+    const starting = useStore((s) => s.starting === g.id);
     const n: number = faults(test?.edge?.results ?? []).length;
     return (
         <section className="relative flex min-h-[360px] flex-col justify-end overflow-hidden rounded-md ring-1 ring-border">
@@ -24,7 +25,7 @@ function Hero({ g }: { g: Game }) {
                     <h1 className="text-[2.6rem] leading-[1.05] font-semibold tracking-tight max-[1420px]:max-w-56">{g.name}</h1>
                 </div>
                 <div className="flex flex-wrap gap-3">
-                    <Button size="lg" onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
+                    <Button size="lg" busy={starting} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
                     <Button size="lg" className="bg-black/55 text-white hover:bg-black/75" onClick={() => go({ page: "game", id: g.id, tab: n ? "faults" : undefined })}>{n ? "See the faults" : "Open"}</Button>
                 </div>
             </div>

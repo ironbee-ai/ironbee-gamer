@@ -7,6 +7,9 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { coverOf, type Game, type Run } from "@/lib/api";
 import { go, href, type Route } from "@/lib/route";
 import { doing, set, stop, useStore } from "@/lib/store";
+import { cn } from "@/lib/utils";
+import { Spinner } from "@/components/ui/spinner";
+import { Since } from "@/parts/working";
 
 const NAV: { page: Route["page"]; name: string; icon: typeof HouseIcon }[] = [
     { page: "home", name: "Home", icon: HouseIcon },
@@ -36,10 +39,10 @@ function NowRunning() {
         <div className="flex flex-col gap-3 rounded-md bg-black/45 p-3 ring-1 ring-border">
             <a href={href({ page: "game", id: run.gameId })} className="flex items-center gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
                 <img src={coverOf(run.gameId)} alt="" className="pic size-10" />
-                <span className="flex min-w-0 flex-1 flex-col"><span className="text-xs text-muted-foreground">{doing[run.kind]}</span><span className="truncate text-sm font-medium">{run.gameName}</span></span>
+                <span className="flex min-w-0 flex-1 flex-col"><span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner className="size-3" />{doing[run.kind]}<Since since={run.startedAt} className="ml-auto" /></span><span className="truncate text-sm font-medium">{run.gameName}</span></span>
             </a>
-            {part >= 0 && <Progress value={part} aria-label={`${doing[run.kind]} ${run.gameName}`} />}
-            <Button variant="destructive" size="sm" disabled={stopping} onClick={stop}><SquareIcon data-icon="inline-start" className="fill-current" />{stopping ? "Stopping" : "Stop"}</Button>
+            {part >= 0 && <Progress value={part} className={cn(run.kind !== "play" && "running")} aria-label={`${doing[run.kind]} ${run.gameName}`} />}
+            <Button variant="destructive" size="sm" busy={stopping} onClick={stop}><SquareIcon data-icon="inline-start" className="fill-current" />{stopping ? "Stopping" : "Stop"}</Button>
         </div>
     );
 }

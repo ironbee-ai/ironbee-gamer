@@ -7,6 +7,7 @@ import { api, type Action, type Detail, type Profile, type Version } from "@/lib
 import { day, num } from "@/lib/format";
 import { go } from "@/lib/route";
 import { complain, useVersion } from "@/lib/store";
+import { Loading } from "@/parts/working";
 
 const pressed = (a: Action): string => (a.click || a.clickOn ? "Click" : a.keys?.length ? a.keys.join(" and ") : "No key");
 const Code = ({ name, text }: { name: string; text: string }) => <details className="rounded-md border"><summary className="cursor-pointer px-4 py-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">{name}</summary><pre tabIndex={0} className="max-h-96 overflow-auto border-t bg-black/30 p-4 font-mono text-xs leading-relaxed [scrollbar-width:thin]">{text}</pre></details>;
@@ -20,7 +21,7 @@ function ProfileView({ id, version }: { id: string; version: number }) {
         return () => { gone = true; };
     }, [id, version]);
     if (!p) {
-        return <p className="text-sm text-muted-foreground" role="status">Reading version {version}</p>;
+        return <Loading className="justify-start">{`Reading version ${version}`}</Loading>;
     }
     return (
         <Card>

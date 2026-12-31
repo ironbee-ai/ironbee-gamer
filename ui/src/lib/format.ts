@@ -9,7 +9,7 @@ const UNITS: Record<string, string> = { "% of the tower climbed": "% climbed", "
 export const unit = (label: string): string => UNITS[label] ?? label.split(" + ")[0];
 export const score = (label: string, v: number): string => (unit(label).startsWith("%") ? `${num(v)}${unit(label)}` : `${num(v)} ${unit(label)}`);
 export const plural = (n: number, one: string): string => `${num(n)} ${one}${n === 1 ? "" : "s"}`;
-export const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+export const capital = (s: string): string => (/^v\d/.test(s) ? s : s.charAt(0).toUpperCase() + s.slice(1));
 export const day = (t: number | string): string => new Date(t).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 export const time = (t: number): string => new Date(t).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 export const dayTime = (t: number): string => `${day(t)}, ${time(t)}`;

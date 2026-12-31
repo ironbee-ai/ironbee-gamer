@@ -119,9 +119,23 @@
 @media (prefers-reduced-motion: reduce) {
     *, ::before, ::after {
         animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
     }
 }
+
+/* A bar whose work goes on though its share stands still: a light runs along it. */
+@utility running {
+    & [data-slot="progress-track"]::after {
+        content: "";
+        position: absolute;
+        inset-block: 0;
+        width: 30%;
+        background-image: linear-gradient(to right, transparent, rgb(255 255 255 / 0.75), transparent);
+        animation: run-along 1.8s ease-in-out infinite;
+    }
+}
+@keyframes run-along { from { transform: translateX(-100%); } to { transform: translateX(434%); } }
 
 /* A thin edge, so a white picture still ends somewhere on a white card. */
 @utility pic { @apply rounded-md object-cover; outline: 1px solid rgb(255 255 255 / 0.12); outline-offset: -1px; }

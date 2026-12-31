@@ -31,6 +31,8 @@ export interface RunProgress {
     eta?: string;
     /** What came out so far, in order. */
     results: string[];
+    /** When the step the current stage is at began: set by whoever keeps the run. */
+    stepAt?: number;
 }
 
 /**
@@ -216,22 +218,25 @@ export class ProgressTracker {
     private trainPhase(text: string): void {
         let m: RegExpExecArray | null;
         if (/^setting up/.test(text)) {
-            this.enter(0, /writing/.test(text) ? "the trainer (an LLM) writes the extractor, the actions and the rules — usually 10–25 min" : "sampling the game");
+            this.enter(0, /writing/.test(text) ? "the trainer (an LLM) writes the extractor, the actions and the rules, usually 10 to 25 min" : "sampling the game");
         } else if ((m = /has no teacher: the trainer writes one/.exec(text))) {
             this.stages[this.current].detail = "the trainer writes the rules as code";
         } else if ((m = /^measuring v(\d+)/.exec(text))) {
             this.enter(this.next("Measuring"), `v${m[1]} plays the training seeds`);
         } else if ((m = /^practice: (.*)/.exec(text))) {
-            this.stages[this.current].detail = m[1];
+            this.stages[this.current].detail = `${m[1]}${/simulation/.test(m[1]) ? ", usually 5 to 10 min" : /^trying/.test(m[1]) ? ", usually 2 min" : ""}`;
         } else if (/^iteration \d+: practising/.test(text)) {
-            this.stages[this.current].detail = "the numbers in the new rules are tried in a simulation of the game";
+            this.stages[this.current].detail = "the numbers in the new rules are tried in a simulation of the game, usually 2 min";
         } else if ((m = /^iteration (\d+)\/\d+: the tuner is reading the runs/.exec(text))) {
             const index: number = this.firstIteration + Number(m[1]) - 1;
-            this.enter(index, "the trainer (an LLM) reads the games and writes a better version — usually 10–25 min");
+            this.enter(index, "the trainer (an LLM) reads the games and writes a better version, usually 10 to 25 min");
             this.iterationStartedAt = this.now();
             this.estimate();
         } else if ((m = /^iteration (\d+): playing the new version/.exec(text))) {
             this.enter(this.firstIteration + Number(m[1]) - 1, "the new version plays the training seeds");
+        } else {
+            // Any other step of the current stage: said as the trainer names it.
+            this.stages[this.current].detail = text;
         }
     }
 

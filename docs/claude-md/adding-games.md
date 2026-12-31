@@ -321,7 +321,13 @@ meshes), the player's car right in front of the camera (`BODY_H`, `vpbulletgreen
 `ProgressTracker(kind, { iterations?, rounds?, setup? })` reads a run's phases and log lines —
 the trainer and the distiller know nothing of it — into `RunProgress { stages: [{ label, state:
 done | current | todo | skipped, detail? }], fraction?, overall, eta?, results }`, kept on the
-`RunRecord` and broadcast as `{ type: "progress", id, progress }`.
+`RunRecord` and broadcast as `{ type: "progress", id, progress }`. The server adds when the current step began
+(`enterProgress`: `progress.stepAt`; `enterPhase`: `record.phaseAt`), kept while a step only counts on (1 of 3 games, 2 of 3).
+
+The pages say that a run is alive with it (ui/src/parts/working.tsx: `Since`, `stepOf`, `Loading`): a turning ring at the
+current step, how long it has been at it, a light along the bar, and, when no picture has come for 2.5 s (the trainer
+writes, numbers are tried), the last one darkened under what is being done. A pressed button (`busy`) turns until its
+answer is there. With reduced motion nothing turns: the time goes on.
 
 - distill: the teacher plays → Laya learns → per DAgger round: Laya plays, the teacher corrects →
   Laya learns from it → Laya plays the test games. The time left is `finetune.py`'s own `ETA`.

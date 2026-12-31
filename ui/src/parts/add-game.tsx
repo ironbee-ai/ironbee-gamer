@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,6 +16,7 @@ import { keepNote, loadGames, set as setStore, train, useStore } from "@/lib/sto
 import { cn } from "@/lib/utils";
 import { Choice, Radios } from "@/parts/choice";
 import { HuggingFace } from "@/parts/hugging-face";
+import { Loading } from "@/parts/working";
 
 const STEPS: string[] = ["Page", "Start", "Game", "Player"];
 const KEYS: string[] = ["Space", "Enter", "ArrowUp", "ArrowRight", "ArrowDown", "ArrowLeft"];
@@ -204,14 +206,14 @@ function Wizard({ close }: { close: () => void }) {
         <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 0 && !probe && !apk) { void open(); } else if (!waits) { if (step === 3) { void save(); } else { move(1); } } }}>
             <ol className="grid grid-cols-4 gap-2 text-[0.8rem]">{STEPS.map((name, n) => <li key={name} aria-current={n === step ? "step" : undefined} className={cn("border-t-2 pt-2 text-muted-foreground", n <= step && "border-primary text-foreground")}>{n + 1}. {name}</li>)}</ol>
             {step === 0 && <FieldGroup className="gap-4">
-                <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={Boolean(looking) || !d.url.trim()} onClick={() => void open()}>Open it</Button></div></Field>
+                <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={!d.url.trim()} busy={Boolean(looking) && !apk} onClick={() => void open()}>Open it</Button></div></Field>
                 {!probe && <Field><FieldLabel htmlFor="apk">Or an Android game</FieldLabel><Input id="apk" type="file" accept=".apk,application/vnd.android.package-archive" onChange={(e) => void upload(e.target.files?.[0])} /><FieldDescription>Its APK file. It is played on the emulator.</FieldDescription></Field>}
-                {looking && <p role="status" className="text-sm text-muted-foreground">{looking}</p>}
+                {looking && <Loading className="justify-start">{looking}</Loading>}
                 {verdict && (verdict.ok || !(reading || reader)) && <p className={cn("text-sm leading-relaxed", verdict.ok ? "text-foreground" : "text-destructive")}>{verdict.text}</p>}
                 {verdict && !verdict.ok && (reading || reader) && <p className="text-sm leading-relaxed">{reader ? "It is read by its own code." : "Nothing is drawn on a canvas here. The game's own code is being looked at."}</p>}
                 {apk && <p className="text-sm leading-relaxed">An Android game: {apk.label || apk.package}. It is read by {apk.unity ? "its own objects" : "its screen"}, and the trainer finds the way in when it is first trained.{!apk.runsHere && <span className="text-destructive"> It is built for {apk.abis.join(", ")}, not {apk.abi}: the emulator may not run it.</span>}</p>}
                 {probe && <div className="flex items-start gap-4 rounded-md border p-4">
-                    <div className="flex flex-1 flex-col gap-1 text-sm"><p className="font-medium">{reading ? "Reading the game's code" : reader ? "The game's code is read" : "The game's code is not read"}</p><p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}. You can go on meanwhile.` : reader ? "It knows where things are, the score and the end of a game." : less}</p></div>
+                    {reading && <Spinner className="mt-0.5" />}<div className="flex flex-1 flex-col gap-1 text-sm"><p className="font-medium">{reading ? "Reading the game's code" : reader ? "The game's code is read" : "The game's code is not read"}</p><p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}. You can go on meanwhile.` : reader ? "It knows where things are, the score and the end of a game." : less}</p></div>
                     <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read(d.url.trim(), probe))}>{reading ? "Stop" : reader ? "Read again" : "Try again"}</Button>
                 </div>}
             </FieldGroup>}
@@ -256,7 +258,7 @@ function Wizard({ close }: { close: () => void }) {
             <div className="flex items-center gap-3 border-t pt-4">
                 <p className="flex-1 text-[0.8rem] text-muted-foreground" role="status">{waits}</p>
                 {step > 0 && <Button type="button" variant="ghost" onClick={() => move(-1)}>Back</Button>}
-                {step < 3 ? <Button key="next" type="button" disabled={Boolean(waits)} onClick={() => move(1)}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits) || saving}>Add the game</Button>}
+                {step < 3 ? <Button key="next" type="button" disabled={Boolean(waits)} onClick={() => move(1)}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits)} busy={saving}>Add the game</Button>}
             </div>
         </form>
     );

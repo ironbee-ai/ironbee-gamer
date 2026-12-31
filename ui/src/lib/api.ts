@@ -53,14 +53,14 @@ export interface Case {
 export interface Report { understood: string; results: Case[]; untried: string[]; stopped?: boolean }
 
 export interface Stage { label: string; state: "done" | "current" | "todo" | "skipped"; detail?: string }
-export interface Progress { stages: Stage[]; fraction?: number; overall: number; eta?: string; results: string[] }
+export interface Progress { stages: Stage[]; fraction?: number; overall: number; eta?: string; results: string[]; stepAt?: number }
 export interface Episode {
     episode: number; seed?: number; score: number; over: boolean; gameSeconds: number; wallSeconds?: number; decisions: number;
     engineMedianMs?: number; actionCounts: Record<string, number>; endScreenshot?: string; version?: number; stopped?: boolean;
 }
 export interface Check { verdict: string; why: string; version: number; slow?: Record<string, number>; played: Record<string, number>; rules?: Record<string, number> }
 export interface Run {
-    id: string; kind: RunKind; gameId: string; gameName: string; version?: number; engine: string; status: RunStatus; phase: string; startedAt: number; endedAt?: number;
+    id: string; kind: RunKind; gameId: string; gameName: string; version?: number; engine: string; status: RunStatus; phase: string; phaseAt?: number; startedAt: number; endedAt?: number;
     settings: { episodes: number; gameSeconds: number; seeds?: number[]; pace?: string; iterations?: number }; episodes: Episode[]; mean?: number; video?: string; error?: string;
     log?: string[]; savedVersions?: number[]; progress?: Progress; edge?: Report;
     improve?: { engine: string; live: boolean; before?: Check; after?: Check; outcome?: string; done?: string[] };

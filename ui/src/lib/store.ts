@@ -30,13 +30,15 @@ export interface State {
     seen: boolean;
     /** The run asked to stop: it ends once what it is doing lets go (a page still loading). */
     stopping: string | null;
+    /** The game whose play was asked for, until its run is there. */
+    starting: string | null;
     dialog: { name: DialogName; game: string } | null;
     search: boolean;
     setups: Record<string, Setup>;
 }
 
 let state: State = {
-    route: readRoute(), loaded: false, offline: false, games: [], details: {}, status: null, settings: { lowFaults: false }, runs: [], run: null, tick: null, seen: false, stopping: null, dialog: null, search: false, setups: {},
+    route: readRoute(), loaded: false, offline: false, games: [], details: {}, status: null, settings: { lowFaults: false }, runs: [], run: null, tick: null, seen: false, stopping: null, starting: null, dialog: null, search: false, setups: {},
 };
 const listeners: Set<() => void> = new Set();
 
@@ -160,7 +162,7 @@ function takeRun(run: Run | null, hello: boolean): void {
 
 type Message =
     | { type: "hello" | "run"; run: Run | null }
-    | { type: "phase"; id: string; phase: string }
+    | { type: "phase"; id: string; phase: string; phaseAt: number }
     | { type: "progress"; id: string; progress: Run["progress"] }
     | { type: "log"; id: string; line: string }
     | { type: "tick"; id: string; tick: Tick }
@@ -176,7 +178,7 @@ function take(message: Message): void {
             break;
         case "phase":
             if (run?.id === message.id) {
-                set({ run: { ...run, phase: message.phase } });
+                set({ run: { ...run, phase: message.phase, phaseAt: message.phaseAt } });
             }
             break;
         case "progress":
@@ -294,6 +296,10 @@ async function begin(body: Record<string, unknown>): Promise<boolean> {
 }
 
 export async function play(id: string): Promise<void> {
+    set({ starting: id });
+    await playNow(id).finally((): void => set({ starting: null }));
+}
+async function playNow(id: string): Promise<void> {
     try {
         if (!state.details[id]) {
             await loadDetail(id);

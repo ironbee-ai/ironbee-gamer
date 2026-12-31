@@ -730,6 +730,9 @@ describe("the UI server", (): void => {
             const id: string = String((started.body.run as { id: string }).id);
             const record: Record<string, unknown> = JSON.parse(readFileSync(path.join(t.root, "runs", id, "run.json"), "utf-8")) as Record<string, unknown>;
             expect(record).toMatchObject({ kind: "distill", status: "stopped", phase: "stopped" });
+            // When the step it was at began, for the pages to say how long it has been at it.
+            const { startedAt, progress } = record as { startedAt: number; progress: { stepAt: number } };
+            expect(progress.stepAt).toBeGreaterThanOrEqual(startedAt);
             expect(record).not.toHaveProperty("error");
         } finally {
             await t.ui.close();

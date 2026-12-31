@@ -22,7 +22,7 @@ function Checked({ of }: { of: NonNullable<Run["improve"]> }) {
 
 export function Log({ run }: { run: Run }) {
     const ref = useRef<HTMLPreElement>(null);
-    const lines: string[] = [...(run.log ?? []), ...(run.status === "failed" && run.error ? [run.error] : [])];
+    const lines: string[] = [...(run.log ?? []).map((l) => l.replace(/^\s*— /, "").replace(/ — /g, ": ")), ...(run.status === "failed" && run.error ? [run.error] : [])];
     const end = useRef(true);
     useEffect(() => { if (ref.current && end.current) { ref.current.scrollTop = ref.current.scrollHeight; } }, [lines.length]);
     if (!lines.length) {

@@ -9,6 +9,7 @@ import { ENGINES } from "@/lib/play";
 import { loadStatus, setLowFaults, useStore } from "@/lib/store";
 import { Choice } from "@/parts/choice";
 import { PageTitle } from "@/parts/shell";
+import { Loading } from "@/parts/working";
 
 function Trainer() {
     const [s, setS] = useState<TrainerSettings | null>(null);
@@ -34,7 +35,7 @@ function Trainer() {
         return () => { gone = true; };
     }, []);
     if (!s || !picked) {
-        return <p className="text-muted-foreground" role="status">{problem || "Reading what is installed"}</p>;
+        return problem ? <p className="text-muted-foreground" role="status">{problem}</p> : <Loading className="justify-start">Reading what is installed</Loading>;
     }
     const p = s.providers.find((x) => x.provider === picked.provider);
     const model: TrainerModel | undefined = p?.models.find((m) => m.id === picked.model);
@@ -54,7 +55,7 @@ function Trainer() {
         <FieldGroup className="gap-4">
             <Choice id="cli" label="Program" value={picked.provider} disabled={s.fromEnv} items={s.providers.map((x) => ({ value: x.provider, label: x.ok ? x.label : `${x.label}, not installed` }))} note={p ? `${p.ok ? "Installed" : "Not installed"}: ${p.detail}. ${p.reads}` : undefined}
                 onChange={(provider) => { const next = s.providers.find((x) => x.provider === provider); setPicked({ provider, model: provider === s.provider ? s.model : usual(next?.models), effort: provider === s.provider ? s.effort ?? "" : "" }); }} />
-            <Choice id="model" label="Model" value={picked.model} disabled={s.fromEnv || !p?.ok} items={(p?.models ?? []).map((m) => ({ value: m.id, label: `${m.answeredByName ?? m.name}${m.default ? " (default)" : ""}` }))} note={asking ? "Asking the program which models it has" : undefined} onChange={(m) => setPicked({ ...picked, model: m, effort: "" })} />
+            <Choice id="model" label="Model" value={picked.model} disabled={s.fromEnv || !p?.ok} items={(p?.models ?? []).map((m) => ({ value: m.id, label: `${m.answeredByName ?? m.name}${m.default ? " (default)" : ""}` }))} busy={asking} note={asking ? "Asking the program which models it has" : undefined} onChange={(m) => setPicked({ ...picked, model: m, effort: "" })} />
             <Choice id="effort" label="Effort" value={picked.effort || "own"} disabled={s.fromEnv || !p?.ok} items={[{ value: "own", label: model?.defaultEffort ? `The model's own (${model.defaultEffort})` : "The program's own" }, ...(model?.efforts ?? []).map((e) => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) }))]} onChange={(e) => setPicked({ ...picked, effort: e === "own" ? "" : e })} />
             {s.fromEnv && <FieldDescription>Set by the environment (IBGAMER_TRAINER_PROVIDER, IBGAMER_TRAINER_MODEL, IBGAMER_TRAINER_EFFORT). Start the app without them to choose here.</FieldDescription>}
             {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}

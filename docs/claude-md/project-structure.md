@@ -88,7 +88,7 @@ src/
 ui/                         the web UI: React 19, Tailwind 4, shadcn's parts over Base UI, built by Vite into dist/server/ui (flat: the server takes plain file names)
   src/index.css             its look in one place: the colours (bright green, #00ff8b, for what acts; red, orange, a deep green for how a game stands), 4px corners
   src/lib/                  api (the server's answers), store (one store outside React: a reading redraws only what shows it), play (who can play what, and why not), new-game (the wizard's definition), route, format
-  src/parts/                shell, search, screen (the live view), report (a test's cases, their videos), run-view, versions, run-dialogs, add-game, hugging-face
+  src/parts/                shell, search, screen (the live view), report (a test's cases, their videos), run-view, versions, run-dialogs, add-game, hugging-face, working (what says that something goes on)
   src/pages/                home, library, game, activity, settings
 laya/
   finetune.py               distil a game's decisions into a Laya checkpoint (MPS/CUDA/CPU)

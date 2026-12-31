@@ -75,7 +75,7 @@ describe("ProgressTracker", (): void => {
         t.onPhase("measuring v4 on seeds 101, 202, 303");
         t.onPhase("practice: trying numbers for v4's rules");
         expect(states(t.progress)).toBe("ct");
-        expect(t.progress.stages[0].detail).toBe("trying numbers for v4's rules");
+        expect(t.progress.stages[0].detail).toBe("trying numbers for v4's rules, usually 2 min");
         t.onLog("  => v5 saved: practised numbers, 14510.0 against 10067.5 over 12 games");
         expect(t.progress.results).toEqual(["v5 saved, its numbers found by practice: 14510.0 (was 10067.5)"]);
         t.onPhase("iteration 1/1: the tuner is reading the runs");

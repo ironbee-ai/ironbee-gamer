@@ -1,10 +1,11 @@
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
 export interface Item<T extends string> { value: T; label: string; off?: boolean }
 
-export function Choice<T extends string>({ id, label, value, items, note, disabled, onChange }: { id: string; label: string; value: T; items: Array<Item<T>>; note?: string; disabled?: boolean; onChange: (v: T) => void }) {
+export function Choice<T extends string>({ id, label, value, items, note, busy, disabled, onChange }: { id: string; label: string; value: T; items: Array<Item<T>>; note?: string; /** What the note says is being done. */ busy?: boolean; disabled?: boolean; onChange: (v: T) => void }) {
     return (
         <Field>
             <FieldLabel htmlFor={id}>{label}</FieldLabel>
@@ -12,7 +13,7 @@ export function Choice<T extends string>({ id, label, value, items, note, disabl
                 <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent><SelectGroup>{items.map((i) => <SelectItem key={i.value} value={i.value} disabled={i.off}>{i.label}</SelectItem>)}</SelectGroup></SelectContent>
             </Select>
-            {note && <FieldDescription>{note}</FieldDescription>}
+            {note && <FieldDescription className={cn(busy && "flex items-center gap-2")}>{busy && <Spinner />}{note}</FieldDescription>}
         </Field>
     );
 }

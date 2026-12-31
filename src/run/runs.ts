@@ -59,6 +59,8 @@ export interface RunRecord {
     engine: string;
     status: RunStatus;
     phase: string;
+    /** When the step `phase` names began. */
+    phaseAt?: number;
     startedAt: number;
     endedAt?: number;
     settings: { episodes: number; gameSeconds: number; seeds?: number[]; pace?: string; iterations?: number; realtime?: boolean; note?: string; rounds?: number; minRows?: number };

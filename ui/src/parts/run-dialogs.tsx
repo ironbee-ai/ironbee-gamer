@@ -36,7 +36,7 @@ function Train({ d }: { d: Detail }) {
                 <Field orientation="horizontal"><FieldContent><FieldLabel htmlFor="live">For real time</FieldLabel><FieldDescription>For a game that never waits for a decision. Not with Jev.</FieldDescription></FieldContent><Switch id="live" checked={live && engine !== "jev"} disabled={engine === "jev"} onCheckedChange={setLive} /></Field>
             </FieldGroup>
             {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-            <DialogFooter><Button variant="ghost" onClick={close}>Cancel</Button><Button disabled={Boolean(problem) || busy} onClick={() => { setBusy(true); void train({ gameId: id, engine, iterations: Number(rounds), live: live && engine !== "jev", note: note.trim() || undefined, version: setupOf(get(), id).version }).finally(() => setBusy(false)); }}><GraduationCapIcon data-icon="inline-start" />Start training</Button></DialogFooter>
+            <DialogFooter><Button variant="ghost" onClick={close}>Cancel</Button><Button disabled={Boolean(problem)} busy={busy} onClick={() => { setBusy(true); void train({ gameId: id, engine, iterations: Number(rounds), live: live && engine !== "jev", note: note.trim() || undefined, version: setupOf(get(), id).version }).finally(() => setBusy(false)); }}><GraduationCapIcon data-icon="inline-start" />Start training</Button></DialogFooter>
         </>
     );
 }
@@ -62,7 +62,7 @@ function Test({ d }: { d: Detail }) {
                 <FieldDescription>Leave the cases empty and the tester decides, up to 40. {low ? "Low faults are reported too, as set in Settings." : "Serious and medium faults are reported. Low ones can be turned on in Settings."}</FieldDescription>
             </FieldGroup>
             {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
-            <DialogFooter><Button variant="ghost" onClick={close}>Cancel</Button><Button disabled={Boolean(problem) || busy} onClick={() => { setBusy(true); void test({ gameId: d.game.id, ...(cases ? { cases: Number(cases) } : {}), ...(seconds ? { gameSeconds: Number(seconds) } : {}), ...(seed ? { seed: Number(seed) } : {}) }).finally(() => setBusy(false)); }}><BugIcon data-icon="inline-start" />Start test</Button></DialogFooter>
+            <DialogFooter><Button variant="ghost" onClick={close}>Cancel</Button><Button disabled={Boolean(problem)} busy={busy} onClick={() => { setBusy(true); void test({ gameId: d.game.id, ...(cases ? { cases: Number(cases) } : {}), ...(seconds ? { gameSeconds: Number(seconds) } : {}), ...(seed ? { seed: Number(seed) } : {}) }).finally(() => setBusy(false)); }}><BugIcon data-icon="inline-start" />Start test</Button></DialogFooter>
         </>
     );
 }

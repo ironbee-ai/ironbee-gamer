@@ -63,7 +63,7 @@ import { EdgeReport } from "../edge/types";
 import { PageReaderWriter, PROBE_BOOT_MS, ReaderProposal } from "../reader/page-reader";
 import { DecisionLog } from "../run/decision-log";
 import { customScriptOf, playGame } from "../run/play";
-import { ImproveTracker, LayaTrainingTracker, ProgressTracker, RunProgress } from "../run/progress";
+import { ImproveTracker, LayaTrainingTracker, ProgressStage, ProgressTracker, RunProgress, StageState } from "../run/progress";
 import { CheckSummary, RunKind, RunRecord, RunStatus, RunStore, summarizeEpisode } from "../run/runs";
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
 import { gameLooks } from "../train/ready";
@@ -124,6 +124,31 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     }
     const text: string = Buffer.concat(chunks).toString("utf-8");
     return text ? JSON.parse(text) : {};
+}
+
+/** A step's words without its numbers: one that only counts on ("12/40 states", then "13/40") is the same step. */
+function stepWords(text: string): string {
+    return text.replace(/[\d.,]+/g, "#");
+}
+
+/** A run goes on to its next step: kept with the run, with when it began, and told to the pages. */
+function enterPhase(hub: LiveHub, record: RunRecord, phase: string, more: { episode?: number } = {}): void {
+    if (record.phaseAt === undefined || stepWords(phase) !== stepWords(record.phase)) {
+        record.phaseAt = Date.now();
+    }
+    record.phase = phase;
+    hub.broadcast({ type: "phase", id: record.id, phase, phaseAt: record.phaseAt, ...more });
+}
+
+/** How far a run has got: kept and told in the same way, with when the step its current stage is at began. */
+function enterProgress(hub: LiveHub, record: RunRecord, progress: RunProgress): void {
+    const step: (of: RunProgress | undefined) => string | undefined = (of: RunProgress | undefined): string | undefined => {
+        const index: number = of?.stages.findIndex((s: ProgressStage): boolean => s.state === StageState.CURRENT) ?? -1;
+        return of && index >= 0 ? `${index}: ${stepWords(of.stages[index].detail ?? "")}` : undefined;
+    };
+    const same: boolean = record.progress?.stepAt !== undefined && step(progress) === step(record.progress);
+    record.progress = { ...progress, stepAt: same ? record.progress?.stepAt : Date.now() };
+    hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
 }
 
 function intIn(value: unknown, name: string, min: number, max: number, fallback: number): number {
@@ -609,8 +634,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 const handle: DaemonHandle = await starting(
                     (async (): Promise<DaemonHandle> => {
                         if (laya) {
-                            record.phase = "starting the local Laya server";
-                            hub.broadcast({ type: "phase", id: record.id, phase: record.phase });
+                            enterPhase(hub, record, "starting the local Laya server");
                             // The checkpoint of the version asked for (a config pins one), else the active version's.
                             const setup: LayaSetup = await (await layaServers()).engineFor(game.id, request.version);
                             engine = setup.engine;
@@ -621,8 +645,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                             publish(record);
                         }
                         // The first run of a session starts the DevTools daemon and its browser: a few seconds the screen shows.
-                        record.phase = "starting the browser";
-                        hub.broadcast({ type: "phase", id: record.id, phase: record.phase });
+                        enterPhase(hub, record, "starting the browser");
                         return ensureRunDaemon();
                     })()
                 );
@@ -642,12 +665,10 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     signal: abort.signal,
                     hooks: {
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                         },
                         onEpisodeStart: (episode: number, seed: number | undefined): void => {
-                            record.phase = `playing episode ${episode}/${request.episodes}${seed !== undefined ? ` (seed ${seed})` : ""}`;
-                            hub.broadcast({ type: "phase", id: record.id, phase: record.phase, episode });
+                            enterPhase(hub, record, `playing episode ${episode}/${request.episodes}${seed !== undefined ? ` (seed ${seed})` : ""}`, { episode });
                         },
                         onTick: onTick(record),
                         ...(log ? { onDecision: (d: DecisionRecord): void => log.append(d) } : {}),
@@ -722,8 +743,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             const laya: LayaTrainingTracker | undefined = forLaya ? new LayaTrainingTracker({ iterations: request.iterations, setup, alone: alone !== undefined }) : undefined;
             const plain: ProgressTracker | undefined = forLaya ? undefined : new ProgressTracker(RunKind.TRAIN, { iterations: request.iterations, setup });
             const progressed: () => void = (): void => {
-                record.progress = (laya ?? (plain as ProgressTracker)).progress;
-                hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                enterProgress(hub, record, (laya ?? (plain as ProgressTracker)).progress);
             };
             progressed();
             const log: (line: string) => void = (line: string): void => {
@@ -732,8 +752,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 saveRecord(record);
             };
             const phase: (detail: string) => void = (detail: string): void => {
-                record.phase = detail;
-                hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                enterPhase(hub, record, detail);
             };
             log(`— nothing to check yet (${nothingYet}): a training`);
             try {
@@ -914,8 +933,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 );
                 const tracker: ProgressTracker = new ProgressTracker(RunKind.DISTILL, { rounds: request.rounds });
                 const progressed: () => void = (): void => {
-                    record.progress = tracker.progress;
-                    hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                    enterProgress(hub, record, tracker.progress);
                 };
                 progressed();
                 const say: (line: string) => void = (line: string): void => {
@@ -954,8 +972,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     hooks: {
                         onLog: say,
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                             tracker.onPhase(detail);
                             progressed();
                         },
@@ -1022,8 +1039,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             // What the run is doing, how much of it is done and how long the stage may take: its checks' games, the fix's stages.
             const tracker: ImproveTracker = new ImproveTracker();
             const progressed: () => void = (): void => {
-                record.progress = tracker.progress;
-                hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                enterProgress(hub, record, tracker.progress);
             };
             progressed();
             const say: (line: string) => void = (line: string): void => {
@@ -1096,8 +1112,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     hooks: {
                         onLog: say,
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                             tracker.onPhase(detail);
                             progressed();
                             saveRecord(record);
@@ -1211,8 +1226,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     ...(request.note ? { note: request.note } : {}),
                     signal: abort.signal,
                     onPhase: (detail: string): void => {
-                        record.phase = detail;
-                        hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                        enterPhase(hub, record, detail);
                     },
                     onLog: (line: string): void => {
                         record.log?.push(line);
@@ -1220,8 +1234,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                         saveRecord(record);
                     },
                     onProgress: (progress: RunProgress): void => {
-                        record.progress = progress;
-                        hub.broadcast({ type: "progress", id: record.id, progress });
+                        enterProgress(hub, record, progress);
                     },
                     onTick: onTick(record),
                     onReport: (edge: EdgeReport): void => {
