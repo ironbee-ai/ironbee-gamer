@@ -1,10 +1,17 @@
 # Train: check, fix, check again (src/improve/)
 
-The one thing a person asks for: make a game play better with an engine on a clock — the UI's **✦ Train**, with the
+The one thing a person asks for: make a game play better with an engine on a clock — the UI's **Train**, with the
 Engine and Clock chosen above it, or `ibgamer train <game> --engine laya --realtime`. The app finds what to fix and
 fixes it; nobody diagnoses by hand, and it is pressed whether the game plays badly or well. Optional notes for the
 trainer are the person's own idea. Everything here is generic: scores, the engine's decisions beside its rules', the
 clock — nothing knows a game (the module keeps its name, `improve`: it makes the game play better).
+
+## The way in first
+
+A game added without its how to play has the trainer write it once the way in is found (goal-writer.ts, adding-games.md).
+A game the person added (the user library alone) whose start was not found by the trainer (`startFound`) is first got
+into: `readyGame` (src/train/ready.ts), which every training passes, the first one too (`trainFor`), runs the StartFinder (docs/claude-md/adding-games.md, "The way in") and saves the start it found,
+then the check or the training goes on with it. A built-in game, or one whose start was found, is taken as it is.
 
 ## Nothing to check yet, or something (`nothingToCheck`)
 
@@ -95,7 +102,7 @@ A version asked for that the game does not have is refused (the server: a 400 be
 
 ## In the UI and the CLI
 
-- **✦ Train** acts on the engine wanted (picked in the Engine list — Laya or Jev: the rules (code) are the check's
+- **Train** acts on the engine wanted (picked in its dialog — Laya or Jev: the rules (code) are the check's
   reference, not an engine the UI offers; `--engine rules` in the CLI —, else the game's own — never a fallback the
   list shows while that one cannot play) and the Clock chosen; the version the Profile select plays, when the engine shown
   is the one wanted; Train iterations; the notes for the trainer. Greyed out, saying why, without the trainer, Laya's

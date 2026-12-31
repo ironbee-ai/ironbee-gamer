@@ -8,7 +8,9 @@ import { GameBrowser, RecordingStopped } from "../../../src/devtools/client";
 import { OpenRequest, OpenResult, ProbeResult, SpriteCropsResult, StepRequest, StepResult } from "../../../src/devtools/protocol";
 import { Perception } from "../../../src/game/types";
 import {
+    addressWith,
     clickTargetFor,
+    collectPageCode,
     isPublicAddress,
     PageReaderWriter,
     PROBE_BOOT_MS,
@@ -153,10 +155,109 @@ describe("PageReaderWriter", (): void => {
         expect(prompts[0]).toContain("./scripts/01-game.js");
         // Checked the way it will be played: the clock frozen (the default), the start the trainer found run first.
         const check: OpenRequest = page.opened[1];
-        expect(check).toMatchObject({ read: "(() => ({ playing: true, hero: game.hero }))()", adapters: [] });
+        // The probe with it: a start may lead to another page.
+        expect(check).toMatchObject({ read: "(() => ({ playing: true, hero: game.hero }))()", adapters: ["probe"] });
         expect(check.freezeClock).toBeUndefined();
         expect(page.steps[0]).toMatchObject({ press: ["Space"], observe: false });
         expect(existsSync(path.join(workDir, "reader.json"))).toBe(true);
+    });
+
+    it("gives a bundled game's own parts to read, and reads the game at the address that opens its state", async (): Promise<void> => {
+        const engine: string = "class a{bind(){this.gl.bindTexture(3553,this.t);this.isBufferGeometry=!0;this.uniforms={mipmaps:1}}}".repeat(9_000);
+        const game: string = 'function u(){if(k.has("ArrowLeft"))r.x-=r.speed;if(r.crashed)restart();score+=r.speed;traffic.forEach(h)}'.repeat(400);
+        const build: string = `${engine}${game}new URLSearchParams(location.search).has("test")&&(window.V={game:g});new URLSearchParams(location.search).has("nofilm")||film();`;
+        const prompts: string[] = [];
+        const page: FakePage = new FakePage();
+        const write: (query: unknown) => Promise<ReaderProposal> = (query: unknown): Promise<ReaderProposal> =>
+            new PageReaderWriter({
+                openBrowser: (): GameBrowser => page,
+                ask: async (prompt: string): Promise<string> => {
+                    prompts.push(prompt);
+                    return JSON.stringify({ read: "(() => ({ playing: true, x: V.game.x }))()", format: "{ playing, x }", query });
+                },
+                fetchText: async (url: string): Promise<string> => (url.endsWith("pixi.min.js") ? BIG_ENGINE : build),
+            }).write({ url: "https://game.test/play?lang=en", workDir });
+
+        const proposal: ReaderProposal = await write("?test&nofilm");
+        expect(proposal.url).toBe("https://game.test/play?lang=en&test&nofilm");
+        expect(page.opened.map((o: OpenRequest): string => o.url)).toEqual(["https://game.test/play?lang=en", "https://game.test/play?lang=en&test&nofilm"]);
+        const parts: string[] = readdirSync(path.join(workDir, "scripts")).filter((f: string): boolean => f.startsWith("01-game.part-"));
+        expect(parts.length).toBeGreaterThan(0);
+        expect(readFileSync(path.join(workDir, "scripts", parts.at(-1)!), "utf-8")).toContain("window.V={game:g}");
+        expect(prompts[0]).toContain(`${parts.at(-1)}: `);
+        expect(prompts[0]).toContain('"query": the page\'s code reads options from its address (test, nofilm;');
+        const info: { globalsSet: Array<{ name: string }>; skipped: string[] } = JSON.parse(readFileSync(path.join(workDir, "page.json"), "utf-8"));
+        expect(info.globalsSet.map((g: { name: string }): string => g.name)).toEqual(["V"]);
+        expect(info.skipped).toHaveLength(1);
+
+        // An option the code does not read, a second address, or none asked for: the address given.
+        for (const query of ["cheat", "test&cheat", "test#x", "test=//evil.test", null, ""]) {
+            expect("url" in (await write(query))).toBe(false);
+        }
+    });
+
+    it("reads the game's own page too when the menu is another one: its code, then a reader for both", async (): Promise<void> => {
+        /** A menu whose button leads to game.html, with its own script. */
+        class TwoPages extends FakePage {
+            private there: boolean = false;
+
+            async open(request: OpenRequest): Promise<OpenResult> {
+                this.there = false;
+                return super.open(request);
+            }
+
+            async step(request: StepRequest): Promise<StepResult> {
+                this.there ||= request.clickOn === "#play";
+                return super.step(request);
+            }
+
+            async probe(): Promise<ProbeResult> {
+                const probe: ProbeResult = await super.probe();
+                return this.there ? { ...probe, url: "https://game.test/game.html?speeder=1", scripts: ["https://game.test/race.js"] } : { ...probe, scripts: ["https://game.test/menu.js"] };
+            }
+        }
+        const prompts: string[] = [];
+        const start: unknown[] = [{ clickOn: "#play", advanceMs: 1000 }];
+        const proposal: ReaderProposal = await new PageReaderWriter({
+            openBrowser: (): GameBrowser => new TwoPages(),
+            ask: async (prompt: string): Promise<string> => {
+                prompts.push(prompt);
+                return JSON.stringify({ read: "(() => ({ playing: true }))()", format: "{ playing }", goal: prompts.length === 1 ? "Pick one." : "Arrows steer.", start: prompts.length === 1 ? start : null });
+            },
+            fetchText: async (url: string): Promise<string> => `// ${url}`,
+        }).write({ url: "https://game.test/", workDir });
+        expect(prompts).toHaveLength(2);
+        expect(prompts[0]).toContain('"clickOn"');
+        expect(prompts[1]).toContain("THE GAME IS ON ANOTHER PAGE");
+        expect(prompts[1]).toMatch(/\.\/game-page\/scripts\/\S*race\.js/);
+        expect(prompts[1]).toMatch(/\.\/scripts\/\S*menu\.js/);
+        expect(readdirSync(path.join(workDir, "game-page", "scripts")).some((f: string): boolean => f.endsWith("race.js"))).toBe(true);
+        // The start found on the menu is kept when the second reply names none.
+        expect(proposal).toMatchObject({ goal: "Arrows steer.", start });
+    });
+
+    it("takes an address that is sent on to another for one page: its code is read once", async (): Promise<void> => {
+        const prompts: string[] = [];
+        const reply: string = JSON.stringify({ read: "(() => ({ playing: true }))()", format: "{ playing }", start: [{ press: ["Space"], advanceMs: 500 }] });
+        // The fake page says it is https://game.test/, wherever it was asked for.
+        await writer([reply], prompts).write({ url: "https://old-address.test/game/", workDir });
+        expect(prompts).toHaveLength(1);
+    });
+
+    it("gives the last scripts of a page that has too many: the game's come after its libraries, and the ones left out are named", async (): Promise<void> => {
+        const scripts: string[] = Array.from({ length: 90 }, (_: unknown, i: number): string => `https://game.test/s${i}.js`);
+        const files: Array<{ path: string; what: string }> = await collectPageCode({ ...(await new FakePage().probe()), scripts }, "https://game.test/", workDir, async (): Promise<string> => "x()");
+        expect(files.some((f: { what: string }): boolean => f.what.endsWith("/s89.js"))).toBe(true);
+        expect(files.some((f: { what: string }): boolean => f.what.endsWith("/s9.js"))).toBe(false);
+        expect(readFileSync(path.join(workDir, "page.json"), "utf-8")).toContain("s9.js (not downloaded: the page has 90 scripts");
+    });
+
+    it("asks for no address option of a page whose code reads none", async (): Promise<void> => {
+        const prompts: string[] = [];
+        await writer([JSON.stringify({ read: "(() => ({ playing: true }))()", format: "{ playing }", query: "test" })], prompts).write({ url: "https://game.test/", workDir });
+        expect(prompts[0]).not.toContain('"query"');
+        expect(addressWith("https://game.test/", undefined)).toBe("https://game.test/");
+        expect(addressWith("https://game.test/a#top", "test")).toBe("https://game.test/a?test#top");
     });
 
     it("sends a reader that throws back once, with what went wrong", async (): Promise<void> => {
@@ -224,9 +325,9 @@ describe("PageReaderWriter", (): void => {
         const page: FakePage = new FakePage();
         const start: unknown[] = [{ holdFrom: "window.game.keys()", advanceMs: 300 }];
         await writer([JSON.stringify({ read: "(() => ({ playing: true }))()", format: "{ playing }", start })], [], page).write({ url: "https://game.test/", workDir });
-        // Looked at and checked with the boot the wizard saves (src/server/ui/app.js writes the same number).
+        // Looked at and checked with the boot the wizard saves (ui/src/lib/new-game.ts writes the same number).
         expect(page.opened.map((o: OpenRequest): number | undefined => o.bootMs)).toEqual([PROBE_BOOT_MS, PROBE_BOOT_MS]);
-        expect(readFileSync(path.join(__dirname, "../../../src/server/ui/app.js"), "utf-8")).toContain(`bootMs: ${PROBE_BOOT_MS},`);
+        expect(readFileSync(path.join(__dirname, "../../../ui/src/lib/new-game.ts"), "utf-8")).toContain(`bootMs: ${PROBE_BOOT_MS},`);
         // As the player sends a start (inputSteps): the keys held from the step are let go before play.
         expect(page.steps.slice(0, 2)).toEqual([
             { holdFrom: "window.game.keys()", advanceMs: 300, observe: false },
@@ -424,7 +525,7 @@ describe("where the page reader downloads scripts from", (): void => {
             expect(readFileSync(path.join(dir, "scripts", "01-game.js"), "utf-8")).toBe("var game = { hero: { x: 0 } };");
             const pageInfo: { skipped: string[] } = JSON.parse(readFileSync(path.join(dir, "page.json"), "utf-8"));
             expect(pageInfo.skipped).toEqual([
-                expect.stringMatching(/endless\.js \(over 1800 KB: an engine or library build\)$/),
+                expect.stringMatching(/endless\.js \(over 12000 KB: an engine or library build\)$/),
                 expect.stringMatching(/hop\.js \(could not be downloaded: redirected to http:\/\/127\.0\.0\.2:1986\/api\/status: 127\.0\.0\.2 is not a public address\)$/),
                 expect.stringMatching(/\/\/localhost:\d+\/game\.js \(not downloaded: this machine/),
             ]);

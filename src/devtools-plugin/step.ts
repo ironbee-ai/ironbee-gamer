@@ -7,10 +7,11 @@
  * Input is generic: keys listed in `hold` are held (a key held again stays
  * down — a release and re-press between moves cuts a jump short), keys not
  * listed are released; `press` taps keys; `click` clicks the game's centre (or a
- * point); `pointer` holds the mouse button down there until a step lets it go.
+ * point); `clickOn` clicks a page element by its selector (a menu's button outside the canvas); `type` types
+ * text a key at a time (a name); `pointer` holds the mouse button down there until a step lets it go.
  */
 
-import { ClickPoint, GameTool, PAGE_NAMESPACE, StepRequest, StepResult } from "../devtools/protocol";
+import { ClickPoint, GameTool, MAX_TYPED_CHARS, PAGE_NAMESPACE, StepRequest, StepResult, SwipePath } from "../devtools/protocol";
 import { pluginApi } from "./api";
 import type { BrowserToolSessionContext, Tool, ToolInput, ToolInputSchema, ToolOutput, ToolOutputSchema } from "./host";
 import { GamePageState, pageState } from "./state";
@@ -18,6 +19,8 @@ import { runGameTime } from "./time";
 import type { Page } from "playwright-core";
 
 const MAX_ADVANCE_MS: number = 60_000;
+/** How long a step's `settle` waits for what the page is still loading. */
+const SETTLE_MS: number = 3_000;
 const MAX_WAIT_MS: number = 30_000;
 const CLICK_TIMEOUT_MS: number = 5_000;
 /** How long a step waits at most for its inputs to reach the page (real time, polled). */
@@ -134,6 +137,12 @@ async function _keysFrom(page: Page, expression: string): Promise<string[]> {
     return keys.filter((k: unknown): k is string => typeof k === "string" && k.length > 0).slice(0, MAX_KEYS_FROM);
 }
 
+/** The text a page expression gives, as `type` takes it (printable ASCII, MAX_TYPED_CHARS at most); else none. */
+async function _textFrom(page: Page, expression: string): Promise<string | undefined> {
+    const text: unknown = await page.evaluate(expression).catch((): undefined => undefined);
+    return typeof text === "string" && text.length > 0 && text.length <= MAX_TYPED_CHARS && /^[\x20-\x7e]+$/.test(text) ? text : undefined;
+}
+
 /** What the page's input counter says (page/inputs.ts): the document it counts in and the inputs it received there; undefined without one. */
 export async function inputCount(page: Page): Promise<{ doc: string; received: number } | undefined> {
     const read: unknown = await page
@@ -167,6 +176,12 @@ async function _inputsArrived(page: Page, state: GamePageState, sent: number): P
     }
 }
 
+/** A swipe's shape: from a point to another (fractions of the click target), over ms. */
+function swipeSchema(z: typeof import("zod").z): ReturnType<typeof z.object> {
+    const point: ReturnType<typeof z.object> = z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) });
+    return z.object({ from: point, to: point, ms: z.number().int().min(10).max(2_000).optional() });
+}
+
 export class StepGame implements Tool {
     name(): string {
         return GameTool.STEP;
@@ -189,13 +204,31 @@ export class StepGame implements Tool {
                 .union([z.boolean(), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })])
                 .optional()
                 .describe("Click the game once: its centre, or a point as fractions of its width and height."),
-            pointer: z
-                .union([z.boolean(), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })])
+            clickOn: z.string().min(1).optional().describe("Click the centre of the first element this CSS selector finds (a page element, not the game's canvas)."),
+            ifShown: z.boolean().optional().describe("With clickOn: an element that is not shown is no error, nothing is clicked."),
+            type: z
+                .string()
+                .min(1)
+                .max(MAX_TYPED_CHARS)
+                .regex(/^[\x20-\x7e]+$/)
                 .optional()
-                .describe("Hold the mouse button down from now on (at the centre or a point); false lets it go."),
+                .describe("Text typed into what has the focus, a key at a time (printable ASCII)."),
+            typeFrom: z
+                .string()
+                .optional()
+                .describe("A page expression giving text typed after type, as type types it (window.__ibgamer.seed is the game's seed); anything but such text types nothing."),
+            pointer: z
+                .union([z.boolean(), z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) }), z.array(z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1) })).min(1)])
+                .optional()
+                .describe("Hold the mouse button down from now on (at the centre or a point; of several points, the first); false lets it go."),
+            swipe: z
+                .union([swipeSchema(z), z.array(swipeSchema(z)).min(1)])
+                .optional()
+                .describe("Draw the mouse from one point to another, button down (of several swipes, the first): a swipe or a drag, after the click."),
             // Whole milliseconds: the clock runs a fraction up to the next one, and a later document's replay would not.
             advanceMs: z.number().int().min(0).max(MAX_ADVANCE_MS).default(0).describe("Game time to run after the input (whole ms)."),
             waitMs: z.number().int().min(0).max(MAX_WAIT_MS).default(0).describe("Real time to wait after the input, before advanceMs (whole ms)."),
+            settle: z.boolean().optional().describe("Then wait (real time, a few seconds at most) for what the page is still loading, for a picture of it."),
             observe: z.boolean().default(true).describe("Read the raw input and the score after."),
         };
     }
@@ -236,13 +269,49 @@ export class StepGame implements Tool {
                 }
             }
         }
+        if (args.clickOn && (!args.ifShown || (await page.locator(args.clickOn).first().isVisible().catch((): boolean => false)))) {
+            // Its box, not Playwright's click: that waits for the element to be still and stable, and nothing moves on the frozen clock.
+            const box: { x: number; y: number; width: number; height: number } | null = await page
+                .locator(args.clickOn)
+                .first()
+                .boundingBox({ timeout: CLICK_TIMEOUT_MS })
+                .catch((): null => null);
+            if (!box || box.width === 0 || box.height === 0) {
+                throw new Error(`nothing to click: ${args.clickOn} is not shown on the page`);
+            }
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            state.inputsSent += 2;
+        }
+        if (args.type) {
+            // A key down and up each (what the input counter waits for; printable ASCII only, the schema: a key for every
+            // character) — before `press`, so a step can type a name and press Enter.
+            await page.keyboard.type(args.type);
+            state.inputsSent += 2 * args.type.length;
+        }
+        const typed: string | undefined = args.typeFrom ? await _textFrom(page, args.typeFrom) : undefined;
+        if (typed) {
+            await page.keyboard.type(typed);
+            state.inputsSent += 2 * typed.length;
+        }
         for (const key of args.press ?? []) {
             await page.keyboard.press(key);
             state.inputsSent += 2;
         }
+        if (args.swipe) {
+            // A page has one mouse: the first path, drawn in steps — its moves reach the page at once, with no game time
+            // between them (an Android game's swipe runs on its clock instead).
+            const path: SwipePath = Array.isArray(args.swipe) ? args.swipe[0] : args.swipe;
+            const from: { x: number; y: number } = await _pagePoint(context, state, path.from);
+            const to: { x: number; y: number } = await _pagePoint(context, state, path.to);
+            await page.mouse.move(from.x, from.y);
+            await page.mouse.down();
+            await page.mouse.move(to.x, to.y, { steps: Math.max(2, Math.round((path.ms ?? 150) / 16)) });
+            await page.mouse.up();
+            state.inputsSent += 2;
+        }
         if (args.pointer !== undefined) {
             if (args.pointer) {
-                const at: { x: number; y: number } = await _pagePoint(context, state, args.pointer);
+                const at: { x: number; y: number } = await _pagePoint(context, state, Array.isArray(args.pointer) ? args.pointer[0] : args.pointer);
                 await page.mouse.move(at.x, at.y);
                 if (!state.pointerDown) {
                     await page.mouse.down();
@@ -272,6 +341,9 @@ export class StepGame implements Tool {
         // The page's own error in a callback game time ran is reported, not thrown: the clock ran on, as the page's would.
         const pageError: string | undefined = args.advanceMs ? await runGameTime(page, args.advanceMs, state.animationClock === true) : undefined;
         const errors: Pick<StepResult, "pageError"> = pageError ? { pageError } : {};
+        if (args.settle) {
+            await state.loads?.quiet(Date.now() + SETTLE_MS);
+        }
         if (args.observe === false) {
             return { ...errors };
         }

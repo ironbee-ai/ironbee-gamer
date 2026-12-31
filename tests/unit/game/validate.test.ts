@@ -2,6 +2,7 @@ import { Adapter } from "../../../src/devtools/protocol";
 import { openRequest, rawFormat } from "../../../src/game/open";
 import { Perception } from "../../../src/game/types";
 import { InvalidDefinitionError, MAX_EPISODES, validateGame, validateProfile, validateRegressionTest } from "../../../src/game/validate";
+import { inputSteps } from "../../../src/play/rounds";
 import { fakeGameDefinition, fakeProfile } from "../../helpers/fake-game";
 
 describe("validateGame", (): void => {
@@ -19,6 +20,17 @@ describe("validateGame", (): void => {
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "phaser", read: "x" } })).toThrow(/perception\.format/);
     });
 
+    it("reads a Three.js game by its scene, or by its own state with the adapter still installed", (): void => {
+        const plain = validateGame({ ...fakeGameDefinition(), perception: { adapter: "three" } });
+        expect(plain.perception).toEqual({ adapter: Perception.THREE });
+        expect(openRequest(plain)).toMatchObject({ adapters: [Adapter.THREE], read: "window.__ibgamer.three.dump()" });
+        expect(rawFormat(plain)).toMatch(/Three\.js scene/);
+        const perception = { adapter: "three", read: "window.__ibgamer.three.scene().getObjectByName('car').userData", format: "the car" };
+        const own = validateGame({ ...fakeGameDefinition(), perception });
+        expect(openRequest(own)).toMatchObject({ adapters: [Adapter.THREE], read: perception.read });
+        expect(rawFormat(own)).toBe("the car");
+    });
+
     it("reads a game by its pixels, as a colour grid of the size it asks for", (): void => {
         const plain = validateGame({ ...fakeGameDefinition(), perception: { adapter: "pixels" } });
         expect(plain.perception).toEqual({ adapter: Perception.PIXELS });
@@ -30,6 +42,28 @@ describe("validateGame", (): void => {
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "pixels", grid: { width: 4 } } })).toThrow(/perception\.grid\.width/);
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "pixels", grid: { width: 64, height: 400 } } })).toThrow(/perception\.grid\.height/);
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "pixels", grid: 64 } })).toThrow(/perception\.grid/);
+    });
+
+    it("takes a click on a page element and text typed in the start steps, and the mark of a start found", (): void => {
+        const start = [{ clickOn: "#play", advanceMs: 500 }, { clickOn: "input[name=nick]" }, { type: "Player 1", advanceMs: 500 }];
+        const game = validateGame({ ...fakeGameDefinition(), start, startFound: true });
+        expect(game.start).toEqual(start);
+        expect(game.startFound).toBe(true);
+        expect(validateGame({ ...fakeGameDefinition(), startFound: "yes" }).startFound).toBeUndefined();
+        expect(inputSteps(game.start)).toEqual([
+            { clickOn: "#play", advanceMs: 500, observe: false },
+            { clickOn: "input[name=nick]", advanceMs: 0, observe: false },
+            { type: "Player 1", advanceMs: 500, observe: false },
+        ]);
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), start: [{ clickOn: " " }] })).toThrow(/start\[0\]\.clickOn/);
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), start: [{ type: "Oyuncu ğ" }] })).toThrow(/start\[0\]\.type: must be printable ASCII/);
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), start: [{ type: "x".repeat(41) }] })).toThrow(/start\[0\]\.type/);
+    });
+
+    it("takes a game without its how to play: the trainer writes it", (): void => {
+        expect(validateGame({ ...fakeGameDefinition(), goal: undefined }).goal).toBe("");
+        expect(validateGame({ ...fakeGameDefinition(), goal: "  " }).goal).toBe("");
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), goal: 3 })).toThrow(/goal/);
     });
 
     it("takes a real-time wait in the start steps, up to the UI's longest loading time", (): void => {
@@ -103,6 +137,12 @@ describe("validateGame", (): void => {
         expect((): unknown => validateGame({ ...fakeGameDefinition(), resume: [{ holdFrom: " " }] })).toThrow(/resume\[0\]\.holdFrom/);
     });
 
+    it("takes a start step whose typed text a page expression gives (a level the seed picks)", (): void => {
+        const start = [{ typeFrom: "({ 202: 'idclev13' })[window.__ibgamer.seed]", advanceMs: 3000 }];
+        expect(validateGame({ ...fakeGameDefinition(), start }).start).toEqual(start);
+        expect((): unknown => validateGame({ ...fakeGameDefinition(), start: [{ typeFrom: "" }] })).toThrow(/start\[0\]\.typeFrom/);
+    });
+
     it("takes a live config's lag floor, and only a live one's", (): void => {
         const live = { engine: "laya", live: true, version: 7, lagMs: 45 };
         expect(validateGame({ ...fakeGameDefinition(), configs: [live] }).configs).toEqual([live]);
@@ -126,6 +166,84 @@ describe("validateGame", (): void => {
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "webgl" } })).toThrow(/perception\.adapter/);
         expect((): unknown => validateGame({ ...fakeGameDefinition(), perception: { adapter: "custom", read: "x", script: "../x.js" } })).toThrow(InvalidDefinitionError);
         expect((): unknown => validateGame({ ...fakeGameDefinition(), budgets: { gameSeconds: 0, episodes: 1 } })).toThrow(/gameSeconds/);
+    });
+
+    describe("an Android game (android-app://<package>)", (): void => {
+        const android: Record<string, unknown> = {
+            ...fakeGameDefinition(),
+            url: "android-app://ai.ironbee.hopper",
+            android: { apk: "hopper.apk", activity: ".MainActivity" },
+            perception: { adapter: "pixels", grid: { width: 48 } },
+            score: { fromState: true, label: "blocks passed" },
+        };
+
+        it("is read by its screen and scored from its state, opened on the emulator with its APK and activity", (): void => {
+            const game = validateGame(android);
+            expect(game.android).toEqual({ apk: "hopper.apk", activity: ".MainActivity" });
+            expect(openRequest(game, { seed: 101 })).toEqual({
+                url: "android-app://ai.ironbee.hopper",
+                adapters: [],
+                android: { game: "fake-runner", apk: "hopper.apk", activity: ".MainActivity", grid: { width: 48 } },
+                bootMs: 2_500,
+            });
+            expect(openRequest(game, { realtime: true }).freezeClock).toBe(false);
+            expect(rawFormat(game)).toMatch(/phone's screen/);
+        });
+
+        it("refuses what only a page has: another perception, page fields and steps; its score expression reads the raw input", (): void => {
+            // A score expression is read over the raw input (`raw`, `memory`), on this side.
+            expect(openRequest(validateGame({ ...android, score: { expression: "raw.w", label: "x" } })).score).toBe("raw.w");
+            expect((): unknown => validateGame({ ...android, perception: { adapter: "canvas2d" } })).toThrow(/perception\.adapter.*pixels/);
+            expect((): unknown => validateGame({ ...android, clickTarget: "#c" })).toThrow(/clickTarget/);
+            expect((): unknown => validateGame({ ...android, start: [{ clickOn: "#play" }] })).toThrow(/start\[0\]\.clickOn/);
+        });
+
+        it("reads its score off the screen's text only with an expression, and only an Android game's", (): void => {
+            expect(validateGame({ ...android, score: { expression: "ocr ? 1 : 0", ocr: true, label: "x" } }).score).toEqual({ expression: "ocr ? 1 : 0", ocr: true, label: "x" });
+            expect(openRequest(validateGame({ ...android, score: { expression: "1", ocr: true, label: "x" } })).android).toMatchObject({ ocr: true });
+            expect((): unknown => validateGame({ ...android, score: { fromState: true, ocr: true, label: "x" } })).toThrow(/score\.ocr/);
+            expect((): unknown => validateGame({ ...fakeGameDefinition(), score: { expression: "1", ocr: true, label: "x" } })).toThrow(/score\.ocr/);
+        });
+
+        it("names its package, its APK as a file of the game's folder and its activity as a class", (): void => {
+            expect((): unknown => validateGame({ ...android, url: "android-app://not a package" })).toThrow(/url/);
+            expect((): unknown => validateGame({ ...android, android: { apk: "../x.apk" } })).toThrow(/android\.apk/);
+            expect((): unknown => validateGame({ ...android, android: { activity: "com.x/.Main" } })).toThrow(/android\.activity/);
+            expect(validateGame({ ...android, android: { activity: "ai.ironbee.hopper.MainActivity" } }).android).toEqual({ activity: "ai.ironbee.hopper.MainActivity" });
+            expect((): unknown => validateGame({ ...fakeGameDefinition(), android: {} })).toThrow(/android.*Android game/);
+            expect((): unknown => validateGame({ ...fakeGameDefinition(), url: "ftp://x" })).toThrow(/http\(s\) URL, or android-app/);
+        });
+    });
+});
+
+describe("an action's click on a page's button", (): void => {
+    it("takes a selector, and no empty one", (): void => {
+        const action: (extra: Record<string, unknown>) => unknown = (extra: Record<string, unknown>): unknown => validateProfile({ ...fakeProfile(), actions: [{ id: "on", description: "goes on", ...extra }] }).actions[0];
+        expect(action({ clickOn: 'button:has-text("Continue")' })).toEqual({ id: "on", description: "goes on", clickOn: 'button:has-text("Continue")' });
+        expect((): unknown => action({ clickOn: " " })).toThrow(/clickOn: must be a non-empty string/);
+    });
+});
+
+describe("an action's swipe and fingers", (): void => {
+    it("takes a swipe from a point to another (its time 10 ms to 2 s), several at once, and a pointer of several points", (): void => {
+        const action = (extra: Record<string, unknown>): unknown => validateProfile({ ...fakeProfile(), actions: [{ id: "a", description: "a", ...extra }] }).actions[0];
+        expect(action({ swipe: { from: { x: 0.5, y: 0.8 }, to: { x: 0.5, y: 0.2 }, ms: 120.4 } })).toEqual({
+            id: "a",
+            description: "a",
+            swipe: { from: { x: 0.5, y: 0.8 }, to: { x: 0.5, y: 0.2 }, ms: 120 },
+        });
+        expect(action({ swipe: [{ from: { x: 0.4, y: 0.5 }, to: { x: 0.1, y: 0.5 } }, { from: { x: 0.6, y: 0.5 }, to: { x: 0.9, y: 0.5 } }] })).toMatchObject({ swipe: [{}, {}] });
+        expect(action({ pointer: [{ x: 0.2, y: 0.8 }, { x: 0.8, y: 0.8 }] })).toMatchObject({ pointer: [{ x: 0.2, y: 0.8 }, { x: 0.8, y: 0.8 }] });
+        expect((): unknown => action({ swipe: { from: { x: 0.5, y: 0.5 } } })).toThrow(/swipe\.to/);
+        expect((): unknown => action({ swipe: { from: { x: 0, y: 0 }, to: { x: 1, y: 2 } } })).toThrow(/swipe\.to\.y/);
+        expect((): unknown => action({ swipe: { from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, ms: 5 } })).toThrow(/swipe\.ms/);
+        expect((): unknown => action({ pointer: [] })).toThrow(/pointer/);
+        expect(validateGame({ ...fakeGameDefinition(), start: [{ swipe: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } } }] }).start).toEqual([
+            { swipe: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } } },
+        ]);
+        expect(inputSteps([{ swipe: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } }, advanceMs: 300 }])).toEqual([
+            { swipe: { from: { x: 0.9, y: 0.5 }, to: { x: 0.1, y: 0.5 } }, advanceMs: 300, observe: false },
+        ]);
     });
 });
 

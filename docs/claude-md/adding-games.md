@@ -11,8 +11,13 @@
    beside a WebGL game is not a 2D game):
    - a 2D canvas → `canvas2d` (the draw recorder);
    - Phaser → the Phaser dump; PixiJS (the `PIXI` global) → the PixiJS dump; Cocos (`cc.director`) → the Cocos dump;
+     Three.js (`THREE`, or the `__THREE__` revision a module or bundled build sets) on a WebGL canvas → the Three.js dump;
    - any other canvas (WebGL from an engine without an adapter, a bundled engine) → `pixels`
-     (below), with the page reader (below) offered as the sharper way — it is offered for every game.
+     (below).
+   Whatever draws it, the page reader (below) starts by itself as soon as the page was looked at: a game's own state is
+   the best it can be read by, and until 2026-12-30 a button had to be pressed for it (a motorcycle game was added
+   read by its pixels, with nothing said, and rode into the walls). The dump or the pixels are what is left when the code
+   could not be read (the trainer not ready, the reading failed or stopped), and the dialog says so, and why, on every step.
 2. **Start**: it starts by itself, a key, or a click — picked on the screenshot, stored as
    fractions of the box the game's clicks land on: the largest canvas (saved as `clickTarget`, the
    probe's selector for it, when it is not the first canvas — `game_step` clicks the first by
@@ -28,7 +33,8 @@
    opening the list (a click, Space, the arrows, Alt+Down), checks "Press a key" — tabbing past it does
    not, nor Enter on it: Enter there is Next, as in any field, on every platform (the list takes the key
    itself: Chromium submits the form on Enter on a closed list on macOS only, and opens the list elsewhere).
-3. **Game**: name, id, how to play (the game's own words; the trainer starts from them), the score:
+3. **Game**: name, id, how to play (optional: written here, it is kept; left empty, the page reader's `goal` fills it, or
+   the first training writes it: "How it is played" below), the score:
    from what the trainer perceives (`fromState`) or a page expression (writing one in its field chooses
    it; chosen, it must be written: an empty one is refused, not saved as `fromState`; written while the
    trainer's reading is chosen, it is refused too — it would be left out); its label; seconds per game
@@ -50,8 +56,8 @@
 
 Each step checks what it holds before Next (Add, on the last): a number out of its field's range says
 which field and why, and Next waits. A Next that waits with nothing refused says what for, in a line above
-the buttons (`stepCheck`'s `wait`: the page not looked at yet, a start click not picked, `Next waits for:
-How to play` — the game's goal is needed, a sentence or two: the trainer and the engine start from it). The form is not validated by the browser (`novalidate`): a value it
+the buttons (`stepCheck`'s `wait`: the page not looked at yet, a start click not picked, a name
+or an id missing). The form is not validated by the browser (`novalidate`): a value it
 refuses in a step already left stops "Add the game" with nothing said but a line in the console.
 
 What was found is for the address it was looked at with: a new look, another address or the dialog
@@ -60,10 +66,9 @@ the start picked on the old picture; Next waits for the new look. The reader may
 step is open: its start and score expression go only where nothing was chosen in this dialog — a start
 or a score chosen here, before it answered too, is kept — and a note says what it filled in or left.
 While it is being written (minutes) the first step says so as it goes — a spinner, the step it is on and
-its time so far, the button reading "Reading the game's code…" — and every later step in a line; until
-2026-10-05 a greyed button and one grey sentence were all there was. Next stays free meanwhile (the other
+its time so far — and every later step in a line. Next stays free meanwhile (the other
 steps can be filled in), but **Add the game** waits for it: added before it answered, the game was saved
-read as it is drawn, with nothing said. **Stop reading** lets go of it (what it answers is left unread).
+read as it is drawn, with nothing said. **Stop** lets go of it (what it answers is left unread).
 The score's page expression is a field of several lines (a score read from the game's own objects is long).
 Enter in a field is Next until the last step.
 
@@ -114,7 +119,7 @@ it can play. With every engine greyed out, Play is disabled, its title saying wh
 empty engine (the UI's, when it had none to offer) is refused (400) as none being ready, one naming an
 unknown engine with the kinds there are, and one without `engine` plays the server's default
 (`IBGAMER_ENGINE`). Train (and the setup checklist) trains for the engine wanted — picked
-in the Engine list, else the game's own (its `preferredConfig`'s, else its `preferredEngine`) —, never for a fallback
+among the players, else the game's own (its `preferredConfig`'s, else its `preferredEngine`) —, never for a fallback
 the select shows, else for the server's default; while the select shows another, Train's title and the checklist name
 it. Train acts on the Clock chosen too (docs/claude-md/improve.md). Enter in a field of the play form is Play, but in Train
 iterations — Train's field — it is Train (nothing while Train is disabled, as a disabled Play takes no
@@ -138,18 +143,66 @@ distillation in another process holds Laya's port —, and `ibgamer laya distill
 (Laya's Python first, then the trainer). A distillation stopped is recorded as stopped, as a play or a
 training is, not as failed.
 
+An Android game is added from its APK — the wizard's first step takes one beside the URL (its start step is skipped:
+Train finds the way in), or `ibgamer device add <apk> --goal "…"`: docs/claude-md/android.md.
+
+## How it is played (src/reader/goal-writer.ts)
+
+`goal` may be empty in game.json (validate.ts): nobody wrote it and no page reader proposed it (a game read by its
+pixels, an Android game, `ibgamer device add` without `--goal`). Its first training has the trainer write it, after the
+way in and before anything is set up (`readyGame`, src/train/ready.ts): the game is opened as it is played, its start run, the
+usual inputs tried one after another (keys and a click; taps and swipes for an app) with a screenshot after each, and
+the trainer reads those, the text the page showed and what `collectPageCode` could get of its code. Two or three
+sentences, 600 characters at most (`goalOf`, the page reader's rule), saved as the game's `goal`. A failure is said in
+the log and the training goes on; the next training asks again. The way in's prompts say when no goal is known yet.
+
+## The way in (src/reader/start-finder.ts)
+
+A game the person adds may open on a title, a "New game", an episode and a skill to pick, a name to type, a loading screen
+— and the start the wizard takes (by itself, one key, one click) stops on the first of them: every game of a training is
+then played on a menu, and the version learns the menu (2026-10-09: a shooter's first profile was set up on its
+episode choice). So **Train finds the way in first** for a game of the user library alone (`sourceOf` USER; a built-in game's
+start was set up and measured there) whose `startFound` is not set (`readyGame`, src/train/ready.ts, before the check), and
+`ibgamer start <game>` does it by hand:
+
+- the game is opened as it is played (its perception, its custom script, the clock frozen, its boot; a training seed) and
+  its own `start` run — a start that reaches play is kept as it is;
+- a step at a time, the trainer is shown a screenshot (Read in its work directory), the page's visible text, the elements a
+  click can aim at (buttons, links, fields, a canvas — each with a selector that finds it again), the click target's box,
+  what has the focus and the game's own reading (its perception read, inside the look's page expression), and replies
+  `{screen, playing, step}`: one input — keys, a click on the game, a `clickOn` a listed element, `type` text, a wait — and
+  its game time (a second when it names none). A step is checked as a start's step is; a reply that is no step is asked
+  again once, a step the page refuses (`clickOn` nothing shown) is told back and not kept; 16 new steps at most;
+- said to be played, the whole start is run again on a fresh load of an unseen seed, back to back as a start runs (no
+  trainer between the steps: a loading screen it waited out while thinking may not be done), and the trainer looks at that
+  screen too. Play there: the steps are the game's `start`, saved with `startFound: true`. Not: it goes on from where that
+  load stands, then checks the next seed (two at most), else the run fails saying so — a start to set by hand.
+
+A version set up from the screens the old start stopped on stays in the library; the log says so.
+
+An Android game is looked at through Android's own views instead of a page (`android.look`: their text, and where a tap
+lands on each, as fractions of the screen) and its trainer is asked for taps, `Back` and waits (`appStepPrompt`):
+docs/claude-md/android.md, "Finding the way in".
+
 ## The page reader (src/reader/page-reader.ts)
 
 For a game no adapter reads, and often sharper than a dump for one that is: the trainer writes
 ONE page expression returning the game's own state. `PageReaderWriter.write({ url, workDir,
-viewport? })` — in the UI "Let the trainer read the game's code" (`POST /api/reader`, polled at
+viewport? })` — in the UI by itself once the page was looked at, "Try again" after a failure (`POST /api/reader`, polled at
 `GET /api/reader/:id`, on a daemon of its own):
 
 - **look**: probe + screenshot, the clock running;
-- **collect**: the page's scripts (tags and loaded resources, at most 25) into
-  `scripts/NN-name.js` — a build over 600,000 characters is an engine: named in `page.json`, not
-  copied, and its download stops at 1.8 MB (600,000 characters of UTF-8 at most) —, inline scripts
-  into `inline-N.js`, and the globals the page's own code added. The scripts are downloaded by this
+- **collect**: the page's scripts (tags and loaded resources; of more than 80 the last 80, a game's own come after its
+  libraries, and the earlier ones are named in `page.json`) into
+  `scripts/NN-name.js`, long lines broken (Read pages by lines); an engine by its file name (`pixi.min.js`) over
+  600,000 characters is named in `page.json`, not copied. Any other build over that is a bundle with its engine in it: the
+  parts of it that are the game's (`src/reader/bundle.ts`: cut into 40,000-character parts, one Read each, those kept whose
+  words are a game's (of any kind: score, lives, turns, cards, tiles, bullets, key names, page calls) rather than a renderer's,
+  the first and the last always, where bundlers put the entry module, 600,000 characters at most;
+  nothing is run or parsed) go into `scripts/NN-name.part-MM.js`, listed in the prompt with the words each uses. A
+  download stops at 12 MB. Inline scripts go into `inline-N.js`, and the globals the page's own code added. `page.json` also shows, with the code
+  around each, the globals the scripts set by name (`globalsSet`) and the options they read from the page's address
+  (`addressOptions`). The scripts are downloaded by this
   process, whatever the page lists: from the page's own origin (the address the game was added with:
   a game served on this machine reads its own scripts), else only from a public address — `localhost`
   names and loopback, private, shared, link-local (the cloud metadata services), unique-local and
@@ -157,7 +210,11 @@ viewport? })` — in the UI "Let the trainer read the game's code" (`POST /api/r
   (`scriptRefusal`, `isPublicAddress`). A name is checked when it is connected to (`publicOnlyLookup`:
   the address checked is the one connected to), and a redirect is followed by hand, each hop checked;
   what was left out is named in `page.json`;
-- **the trainer** (reading its work dir) replies `{ read, format, score?, start?, goal?, notes? }` — `goal`: how the
+- **the address**: a game that keeps its state in a module may open it with an option of its own (`?debug` sets a
+  global); when `addressOptions` has any, the trainer may name some in `query` (only options the code reads, none
+  that changes the game's rules), the reader is checked at that address and the proposal's `url` is it (the wizard adds
+  the game with it);
+- **the trainer** (reading its work dir) replies `{ read, format, score?, start?, goal?, query?, notes? }` — `goal`: how the
   game is played, as its player would be told (the controls, the aim, what ends a game; no strategy), from the page's
   own words (`page.json`'s `text`, the first lines the page shows) and its code, 600 characters at most;
 - **check**, as the added game will be played: the clock frozen (on a Phaser page with the Phaser
@@ -165,19 +222,25 @@ viewport? })` — in the UI "Let the trainer read the game's code" (`POST /api/r
   with (`PROBE_BOOT_MS`; in play the wizard's loading step follows it, so the start comes no sooner
   there), the proposed start sent as the player sends a start (`inputSteps`: a
   `holdFrom` step's keys let go by the next step, or after the last) — its clicks on what the added
-  game's will land on, by the wizard's rule (`clickTargetFor`, the twin of app.js's `clickTargetOf`:
+  game's will land on, by the wizard's rule (`clickTargetFor`, the twin of `targetOf` in ui/src/lib/new-game.ts:
   the largest canvas, else the body) —, then 6 steps
   of 500 ms — each reading a plain JSON object, no throw, under 20,000 characters, and each score
   reading `{ over: <boolean>, score: <number> }` (a bare number or null reads 0, never over); one
   repair round with what failed.
+- **another page**: a menu may be a page of its own whose button opens the game's (`samePage`: the address the page was at once loaded, without its
+  options and anchor). When the start leads there, that page's code is collected too (`game-page/`), and the trainer writes the
+  reader again with both, before the check.
 
 Its `goal` is put into the wizard's **How to play** when nothing is written there (written before it answered, the
-field is kept and the note says so): the game's goal is needed, and the one adding the game reads and corrects it —
-it is what the trainer and the engine are told the game is.
+field is kept and the note says so); the field says who wrote what is in it, and that it can be changed: it is what
+the trainer and the engine are told the game is.
 
 The proposal becomes `perception: { adapter, read, format }` — `phaser` on a Phaser page (its
-game-instance helper stays installed), else `custom` — and, when given, the score expression and the
-start.
+game-instance helper stays installed), `three` on a Three.js page (its scene helpers stay installed), else
+`custom` — and, when given, the score expression and the start. On a Three.js page the look installs the
+Three.js adapter with the probe and keeps its dump as `three-scene.json` for the trainer, whose prompt names
+the helpers: `window.__ibgamer.three.scene()`, `.camera()`, `.renderer()`, `.dump()` — the game's objects
+(their names, `userData`) where its code keeps them in a module and sets no global.
 
 ## WebGL without a reader: the PixiJS adapter (src/devtools-plugin/page/pixi.ts)
 
@@ -226,12 +289,45 @@ live on Creator 1.9, 2.0 and 3.4 builds: a background, a tinted dialog box and i
 3.4 (a 1920×1280 design shown at 960×640) a title, two buttons and three sprites exactly where the
 screenshot has them at that scale.
 
+## The Three.js adapter (src/devtools-plugin/page/three.ts)
+
+Any Three.js build, a module or bundled one too (no `THREE` global): installed before the page's scripts, it puts
+an event target at `window.__THREE_DEVTOOLS__` (one the Three.js browser extension put there is listened to as it
+is), where Three.js announces every `Scene` and `WebGLRenderer` it makes (`observe`) and its revision (`register`).
+Each renderer's own `render` (set on the instance) is wrapped to note the scene it draws, the camera, and whether it
+went to the screen (no render target). The dump is of the main scene — the largest one the largest canvas's
+renderer drew of late (its last 8 scenes: a minimap's, a post-processing quad's are smaller), through the camera it
+drew it to the screen with, else the last (a composer draws the world into a target) —: `{ version, camera: { type,
+x, y, z, yaw, pitch, fov? } | null, canvas: { w, h }, total, objects: [{ type, name?, group?, geo?, x, y, z, r?, yaw?,
+d?, sx?, sy?, off?, col?, tex?, n?, parts? }], hud: [{ t, x, y, id? }] }`. Objects are what is drawn (Mesh, Sprite,
+Points, Line; visible, on the camera's layers), at most 20,000 nodes looked at and the 120 nearest the camera listed:
+world position (y up), `r` the bounding radius, `yaw` the object's +z in degrees about y (0 along +z, 90 along +x;
+the camera's, where it looks, likewise), `d` the distance to the camera, `sx`, `sy` where it shows on the canvas (CSS
+pixels; `off` outside the picture or behind the camera), `group` the nearest named ancestor, the material's colour
+and texture, an instanced mesh's count. Pieces drawn at the very same place (one model's meshes: a car's body and
+its lights, a tyre and its rim) are one entry, `parts` how many. `hud` is the page's own short texts over the game
+(a 3D game draws its speedometer and menus as page elements), placed as `sx`, `sy`. Before a frame is drawn, the
+largest scene announced (or a page global holds), world positions only. `scene()`, `camera()`, `renderer()` hand them
+to a reader written for one game.
+
+Checked live (2026-10-06) on a driving game (Three.js r168 bundled, a 1 MB module): on the menu its
+car preview (`BODY_H`, `wheel_FL`…) and the menu's texts; in a race, on the frozen clock, the city (~2,550 drawn
+meshes), the player's car right in front of the camera (`BODY_H`, `vpbulletgreen_sd.png`), traffic and a police car
+(`vpcop_ca_sdlft.png`), pedestrians (`SkinnedMesh`) and the speedometer (`speed-number`): ArrowUp took it to 45 and
+56, ArrowLeft turned the camera's yaw 0 → 35.
+
 ## Run progress (src/run/progress.ts)
 
 `ProgressTracker(kind, { iterations?, rounds?, setup? })` reads a run's phases and log lines —
 the trainer and the distiller know nothing of it — into `RunProgress { stages: [{ label, state:
 done | current | todo | skipped, detail? }], fraction?, overall, eta?, results }`, kept on the
-`RunRecord` and broadcast as `{ type: "progress", id, progress }`.
+`RunRecord` and broadcast as `{ type: "progress", id, progress }`. The server adds when the current step began
+(`enterProgress`: `progress.stepAt`; `enterPhase`: `record.phaseAt`), kept while a step only counts on (1 of 3 games, 2 of 3).
+
+The pages say that a run is alive with it (ui/src/parts/working.tsx: `Since`, `stepOf`, `Loading`): a turning ring at the
+current step, how long it has been at it, a light along the bar, and, when no picture has come for 2.5 s (the trainer
+writes, numbers are tried), the last one darkened under what is being done. A pressed button (`busy`) turns until its
+answer is there. With reduced motion nothing turns: the time goes on.
 
 - distill: the teacher plays → Laya learns → per DAgger round: Laya plays, the teacher corrects →
   Laya learns from it → Laya plays the test games. The time left is `finetune.py`'s own `ETA`.

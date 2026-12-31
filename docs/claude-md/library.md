@@ -72,7 +72,7 @@ One model repo (`IBGAMER_HF_REPO`, default `ironbee-ai/ironbee-gamer-library`), 
   are moved aside and back (never copied: gigabytes). `localState`: `missing`, `built-in` (no versions or checkpoints
   of the user's own), `installed` / `update` (pulled; the shared files as pulled or not), `local` (trained here:
   profiles or checkpoints not pulled) — a pull over `local` is refused (`PullConflictError`) unless `replace`.
-- UI: **⇩ Hugging Face** in the library's head — a dialog of the shared games (`GET /api/hf`: the index read again a
+- UI: **Add game**, then **Hugging Face** — a dialog of the shared games (`GET /api/hf`: the index read again a
   minute on, `?refresh=1` at once; each game with its `state` and `pull` progress), **Download** / **Update** /
   **Replace with the shared one** (a second click in the row, no browser dialog) → `POST /api/hf/pull { gameId,
   replace }` (409: being pulled, a run plays the game, or `needsReplace`), polled while one goes on; a finished pull

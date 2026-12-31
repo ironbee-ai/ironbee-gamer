@@ -154,6 +154,8 @@ async function playOnce(browser: GameBrowser, game: GameDefinition, profile: Pro
             // The pointer as the player sends it: held while a pointer action is in force, let go when another is.
             ...(action?.pointer || pointerHeld ? { pointer: action?.pointer ?? false } : {}),
             ...(action?.click && action.id !== last ? { click: action.click } : {}),
+            ...(action?.swipe && action.id !== last ? { swipe: action.swipe } : {}),
+            ...(action?.clickOn && action.id !== last ? { clickOn: action.clickOn, ifShown: true } : {}),
             advanceMs: tickMs,
             observe: false,
         };

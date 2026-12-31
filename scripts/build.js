@@ -6,7 +6,7 @@
  * minified `dist/**​/*.js` at the SAME relative path. This preserves the
  * module tree — and therefore the runtime `__dirname` reads keep resolving
  * exactly as they did under `tsc`: the web UI's static files
- * (`dist/server/ui/**`, copied by `scripts/copy-assets.js`) and the game
+ * (`dist/server/ui/**`, built from `ui/` by Vite) and the game
  * tools' plugin bundle (`dist/devtools-plugin/game-tools.mjs`, built by
  * `scripts/build-devtools-plugin.js`, which `src/devtools/daemon.ts` hands
  * the daemon). `src/devtools-plugin/` is skipped here: it ships only as that
@@ -19,7 +19,7 @@
  * transpiles + minifies, it does not type-check.
  *
  * Cross-platform (fs/path only) so `npm run build` works on every OS, same
- * contract as `scripts/copy-assets.js`.
+ * contract as the scripts beside it.
  */
 
 const fs = require("fs");
@@ -72,3 +72,19 @@ buildSync({
     sourcemap: false,       // do not ship maps — they would re-expose the source
     logLevel: "info",
 });
+
+// The Frida agents of Android games (src/device/agents/*.js): each bundled whole — with frida-il2cpp-bridge for the Unity
+// reader — into one script Frida loads into a game's process (src/device/frida.ts reads dist/device/agents/<name>.js).
+const agentsRoot = path.join(srcRoot, "device", "agents");
+for (const name of fs.existsSync(agentsRoot) ? fs.readdirSync(agentsRoot).filter((n) => n.endsWith(".js")) : []) {
+    buildSync({
+        entryPoints: [path.join(agentsRoot, name)],
+        outfile: path.join(distRoot, "device", "agents", name),
+        bundle: true,
+        minify: false,
+        platform: "neutral",
+        format: "iife",
+        target: "es2022",
+        logLevel: "warning",
+    });
+}

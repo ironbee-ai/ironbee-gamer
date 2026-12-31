@@ -1,4 +1,4 @@
-import { askClaude, claudeModelFor, cutOffAt, streamModel, TrainerError, TrainerModel, TrainerProvider, TrainerTimeoutError } from "../../../src/train/claude";
+import { askClaude, claudeModelFor, cutOffAt, refusedIn, streamModel, TrainerError, TrainerModel, TrainerProvider, TrainerRefusedError, TrainerTimeoutError } from "../../../src/train/claude";
 import { askCodex, CODEX_DEFAULT_MODEL, codexArgs, CodexModel, codexModels } from "../../../src/train/codex";
 import {
     askClaudeAliases,
@@ -333,6 +333,53 @@ exec sleep 20
         setTimeout((): void => stop.abort(), 300);
         await expect(stopped).rejects.toThrow(/^claude was stopped$/);
         await expect(stopped).rejects.not.toBeInstanceOf(TrainerTimeoutError);
+    }, 30_000);
+
+    it("tells a request the model declined from a call that failed, by the CLI's own events", async (): Promise<void> => {
+        const work: string = path.join(root, "work");
+        mkdirSync(work);
+        const line = (event: unknown): string => JSON.stringify(event);
+        const declined: string = line({ type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "refusal", stop_details: { type: "refusal" } } } });
+        const says = (text: string): string => line({ type: "assistant", message: { content: [{ type: "text", text }] } });
+        const cli = (name: string, lines: string[], code: number): string => {
+            const file: string = path.join(root, name);
+            writeFileSync(file, `#!/bin/sh\ncat > /dev/null\necho x >> "${file}.calls"\ncat <<'EOF'\n${lines.join("\n")}\nEOF\nexit ${code}\n`);
+            chmodSync(file, 0o755);
+            return file;
+        };
+        const ask = (command: string): Promise<string> => askClaude({ command, model: "opus" }, "p", work);
+
+        // Its three forms: the run ends in an error; only words come; the object breaks off and words follow.
+        const ended: string = cli("ended", [declined], 1);
+        await expect(ask(ended)).rejects.toThrow(TrainerRefusedError);
+        expect(readFileSync(`${ended}.calls`, "utf-8")).toBe("x\n");
+        await expect(ask(cli("notice", [line({ type: "system", subtype: "model_refusal_no_fallback" })], 1))).rejects.toThrow("Claude refused this request: its own safety check stopped the answer");
+        await expect(ask(cli("words", [declined, says("I have no new profile for you.")], 0))).rejects.toThrow(TrainerRefusedError);
+        await expect(ask(cli("cut", [says('{"analysis":"aim","decideOn":"t'), declined, says("The rest was withheld.")], 0))).rejects.toThrow(TrainerRefusedError);
+        // Another model answered in its place: that is an answer.
+        await expect(ask(cli("answered", [line({ type: "system", subtype: "model_refusal_fallback" }), says('{"ok":1}')], 0))).resolves.toBe('{"ok":1}');
+
+        // Words about a refusal, in a reply or in a file it read, are none; nor is a call that failed.
+        expect(refusedIn([says('the "refusal" of model_refusal'), line({ type: "user", message: { content: [{ type: "tool_result", content: declined }] } }), "refusal"].join("\n"))).toBe(false);
+        await expect(ask(cli("failed", [says("overloaded")], 1))).rejects.toThrow(/^claude exited with 1/);
+    });
+
+    it("asks once more when a call's stream goes silent, and says its connection was lost when it does so again", async (): Promise<void> => {
+        const work: string = path.join(root, "work");
+        mkdirSync(work);
+        const answer: string = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: '{"ok":1}' }] } });
+        const cli = (name: string, body: string): string => {
+            const file: string = path.join(root, name);
+            writeFileSync(file, `#!/bin/sh\ncat > /dev/null\necho x >> "${root}/${name}.calls"\n${body}\n`);
+            chmodSync(file, 0o755);
+            return file;
+        };
+        // Its first call hangs; the second talks now and then for longer than the silence allowed, and answers.
+        const once: string = cli("once", `if [ $(wc -l < "${root}/once.calls") -eq 1 ]; then exec sleep 20; fi\nfor i in 1 2 3 4 5 6 7; do echo '{"type":"system"}'; sleep 0.6; done\necho '${answer}'`);
+        await expect(askClaude({ command: once, model: "opus", silenceMs: 3_000 }, "p", work)).resolves.toBe('{"ok":1}');
+        const dead: string = cli("dead", "exec sleep 20");
+        await expect(askClaude({ command: dead, model: "opus", silenceMs: 3_000 }, "p", work)).rejects.toThrow(/its connection was lost$/);
+        expect(readFileSync(path.join(root, "dead.calls"), "utf-8")).toBe("x\nx\n");
     }, 30_000);
 
     it("takes a choice only of a provider there is and a model id a CLI takes", (): void => {

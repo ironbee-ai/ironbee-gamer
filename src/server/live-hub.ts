@@ -53,6 +53,26 @@ export class LiveHub {
         });
     }
 
+    private seq: number = 0;
+
+    /**
+     * A frame this process made itself (an Android game's screen: no DevTools publisher there), sent as the publisher's
+     * are, its header saying it is a PNG.
+     */
+    publish(image: Buffer, size: { width: number; height: number }, format: "png" | "jpeg" = "png"): void {
+        const header: Buffer = Buffer.from(JSON.stringify({ seq: ++this.seq, ts: Date.now(), viewportWidth: size.width, viewportHeight: size.height, format }));
+        const head: Buffer = Buffer.alloc(5);
+        head[0] = 0x01;
+        head.writeUInt32BE(header.length, 1);
+        const frame: Buffer = Buffer.concat([head, header, image]);
+        this.lastFrame = frame;
+        for (const viewer of this.viewers) {
+            if (viewer.readyState === WebSocket.OPEN && viewer.bufferedAmount < VIEWER_BACKLOG_BYTES) {
+                viewer.send(frame, { binary: true });
+            }
+        }
+    }
+
     addViewer(socket: WebSocket): void {
         this.viewers.add(socket);
         this.guard(socket);

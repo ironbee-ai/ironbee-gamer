@@ -14,17 +14,20 @@ IronBee Gamer opens a browser game, reads what the page draws into a small JSON 
 decision engine to pick every move. It works without any help from the game: it needs no API and
 no hooks the game exposes.
 
-You can watch the game being played in a local web UI. Each decision is shown beside it: the
-state the engine saw, the action it chose and the probabilities.
+You can watch the game being played in a local web UI, with each decision beside it: the action the
+engine chose, its probabilities and how long it took. It can also test a game: it works out the edge
+cases, tries them, and shows each fault it finds in a short video.
 
-[![The web UI while Laya plays Flappy Bird: the library on the left, the game's live view in the middle, and on the right each decision as it is made, the state it was made on and the profile's rules](docs/images/ui.gif)](docs/images/ui.png)
+[![The web UI while Low Sun Canyon is played: the game's live view, and beside it the score, the decisions and the move chosen now](docs/images/ui.gif)](docs/images/ui.png)
 
-*Laya playing Flappy Bird in the UI, thirty seconds of it. On the right: each decision as it is made (`flap` or
-`wait`), the state it was made on, and the rules the trainer wrote. Click it for a still at full size.*
+*Low Sun Canyon, a longboard race drawn in 3D, played by its rules as code.
+Beside the game: the score, the time, and each decision as it is made. Click it for a still at full size. Low Sun is
+made by [brandongalang](https://x.com/brandongalang) and is not part of the library.*
 
 ```
 page (canvas / engine)
   └─ perception adapter ── generic, per rendering tech (2D canvas draw recorder, Phaser / PixiJS / Cocos dump,
+                           a Three.js scene dump,
                            any canvas as a small colour grid), or a reader of the game's own state the
                            trainer wrote from the page's code
   └─ extract(raw, memory) ── per game, written by the trainer (an LLM), < 1 ms
@@ -36,7 +39,7 @@ page (canvas / engine)
 
 **The division of labor.** Each part has one job:
 
-- **The trainer (an LLM through a coding-agent CLI: the Claude Code CLI or the Codex CLI, chosen with the UI's Trainer pill)** writes the logic: what the state
+- **The trainer (an LLM through a coding-agent CLI: the Claude Code CLI or the Codex CLI, chosen on the UI's Settings page)** writes the logic: what the state
   computes, such as distances, how soon things happen and what is possible now. It also writes the rules that
   map those features to an action.
 - **The decision engine** makes every live decision by applying those rules to the state.
@@ -47,38 +50,117 @@ removed.
 
 ## Quick start
 
+Four steps: install, start the UI, set up Laya (the local engine), and play. You need **Node.js 22+**; Laya
+also needs **Python 3.10+**.
+
+### 1. Install
+
 ```bash
 npm install
 npm run build
-npm link                             # once: puts the `ibgamer` command on your PATH
-ibgamer laya setup                   # once: a Python environment for Laya, the local engine (needs python3)
-npm run ui                           # the web UI at http://127.0.0.1:1986 (the same as `ibgamer ui`)
+npm link            # optional: puts the `ibgamer` command on your PATH
 ```
 
-Without `npm link`, `npm start -- <command>` runs the same commands (`npm start -- play dino --seconds 30`).
+Without `npm link`, run any command as `npm start -- <command>` (`npm start -- play dino`).
 
-In the UI, **⇩ Hugging Face** downloads the trained games — each with its profile versions and Laya's model
-(about 700 MB a game). Then pick a game and press **Play**. The browser is headless by default, and the
-live view shows it. Use `--headed` to see the real window. Until the game's first frame (a Laya
-server to start, the browser, the page to load: several seconds) the screen says which step it is on
-and for how long, and why, if the game does not start. When a game ends, the screen says how: **Time's up**
-(its Game seconds are played — nothing hangs), **Game over**, or **Stopped**.
+### 2. Start the UI
 
-What each part needs:
+```bash
+npm run ui          # the same as `ibgamer ui`
+```
 
-- **Playing with Laya** (the default): the Python environment above, and the game's model — downloaded, or trained here.
-- **Playing with Jev**: its key, `export TYPESAFE_API_KEY=…` (or in a `.env` in the working directory).
-- **Training, and adding a game**: a coding-agent CLI, installed and logged in — the Claude Code CLI (`claude`) or the
-  Codex CLI (`codex`). The **Trainer** pill at the top of the UI says which one and which model is used, and chooses it.
+Open **http://127.0.0.1:1986**. The UI runs as long as that terminal does: keep it open while you play or train
+(a training can take hours), and stop it with **Ctrl+C**. To pick up a change (a `git pull`, a new `.env`):
+stop it, `npm run build`, start it again. Another port: `IBGAMER_UI_PORT=2000 npm run ui`.
+
+The browser the games run in is headless; the UI's live view shows it (`ibgamer play … --headed`, or
+`IBGAMER_HEADLESS=false`, opens the real window).
+
+### 3. Set up Laya, the local engine
+
+Laya is a small model that runs on your machine and decides a move in ~20–30 ms (Jev, the hosted engine,
+takes ~300 ms and needs a key). It is fine-tuned per game, so it needs two things:
+
+1. **Its Python environment, once:**
+
+   ```bash
+   ibgamer laya setup                                     # makes ~/.ibgamer/laya-venv (pip install laya, torch…)
+   ibgamer laya setup --python /opt/homebrew/bin/python3.12   # if your `python3` is older than 3.10 (macOS ships 3.9)
+   ```
+
+   It takes a few minutes (torch is large) and ends with `ready: …`. The UI finds it by itself: no restart.
+
+2. **A model for each game you play with it.** Download the trained ones: **Add game**, then **Hugging Face** in the
+   UI (or `ibgamer library pull dino tetris`, about 700 MB a game), or train a game here (**Train**, with
+   Laya as who will play it).
+
+What is missing is said on the Settings page (Laya's Python) and beside each player on a game's page (a game with
+no model yet).
+
+To make Laya the default of the CLI (and of a play that names no engine), put it in a `.env` in the
+folder you start from — the repository's root for `npm run ui`:
+
+```bash
+IBGAMER_ENGINE=laya
+TYPESAFE_API_KEY=…   # only for Jev
+```
+
+The `.env` is read once, at start: restart the UI after changing it.
+
+### 4. Play
+
+Pick a game in the UI, choose **Laya** and press **Play**. Until the game's first frame (a
+Laya server to start, the browser, the page to load: several seconds) the screen says which step it is on
+and for how long, and why, if the game does not start. When a game ends, the screen says how: **Time ran out**
+(its seconds are played — nothing hangs), **Game over**, or **Stopped**.
+
+### What each part needs
+
+| To… | You need |
+|---|---|
+| Play with **Laya** | Laya's Python (step 3) and the game's model, downloaded or trained here |
+| Play with **Jev** | its key: `TYPESAFE_API_KEY=…` in the environment or the `.env` |
+| **Train**, **Test**, **add a game** | a coding-agent CLI, installed and logged in: the Claude Code CLI (`claude`) or the Codex CLI (`codex`). The UI's **Settings** page says which one and which model is used, and chooses it |
+
+### From the terminal
 
 ```bash
 ibgamer library list                 # the games and their active profiles
 ibgamer play dino --seconds 30       # plays in the terminal; --watch paces it to the game's own speed
+ibgamer play dino --engine laya      # with Laya (the game's model, its server started for you)
 ibgamer train flappy-bird           # checks how it plays, fixes what loses (else trains for a higher score), keeps it only if it plays better
+ibgamer test dino                    # tests the game: works out its edge cases, tries them, judges what happened and what was drawn
 ibgamer check pacman-ghosts          # plays a seed twice: the same frame for frame, or where it first differs
 ibgamer play pop-the-lock --lag 45   # real time simulated on the paused clock: each decision lands 45 ms late, every run the same
 ibgamer play dino --tick 48          # tried with 48 ms of game time between two decisions instead of the version's tick
 ```
+
+## The web UI
+
+![The home page: the game tested last, the latest runs, your games, what training gained and the faults found](docs/images/home.png)
+
+| Page | What it is for |
+|---|---|
+| **Home** | the game tested last, the latest runs, your games, how much training gained and the faults found |
+| **Library** | every game with its best score and what it is ready for: trained, tested, added by you |
+| **A game** | the live view, and beside it who plays (**Rules**, **Laya** or **Jev**), **Play**, **Train** and **Test** |
+| **Activity** | every play, training and test that was kept |
+| **Settings** | the trainer and its model, whether tests report low faults, and which players are ready |
+
+**Search games** (⌘K, or Ctrl+K) opens any game, and **Add game** adds one, both from every page. The line under
+the buttons on a game's page (`v6, 60 seconds, random seed`) opens the rest: the version, the seconds, how many
+times, the seed and the game clock.
+
+Below the live view, a game has four tabs:
+
+- **Overview**: the score of each version, how far the game is (added, has rules, Laya knows it, plays in real time)
+  with a button for what is left, and how it is played.
+- **Versions**: what the trainer changed in each and what it scored. **Look** shows its rules and how it reads the
+  game, **Use** makes it the one that plays.
+- **Faults**: what the last test found, each with its video ([Testing a game](#testing-a-game-its-edge-cases)).
+- **Runs**: the game's plays, trainings and tests.
+
+![The library: each game's cover, whether it is trained or has faults, and its best score](docs/images/library.png)
 
 ## The library
 
@@ -116,12 +198,12 @@ The library has two roots that act as one:
   tests replay).
 - **Yours** (`~/.ibgamer/library`, or `IBGAMER_LIBRARY_DIR`): games you add, and every version
   training makes. A trained built-in game gets its new versions here, beside the shipped ones.
-  You can always make an older version active again.
+  You can always make an older version active again (**Use**, on the game's Versions tab).
 
 ```
 <game>/game.json            how to reach, start and measure it — never how to play it
 <game>/profiles/v<N>.json   how to play it: extractor, rules, actions, timing, regression tests, results
-<game>/windows/<id>.json    raw frames before a failure, replayed offline by the regression tests
+<game>/windows/<id>.json    raw frames before a failure or a setback, replayed offline by the regression tests
 <game>/samples/…            what training looked at (a raw sample, sprite crops, a screenshot)
 <game>/decisions/*.jsonl    the engine's decisions while playing: distillation data for Laya
 <game>/laya/<name>/         a Laya checkpoint fine-tuned on this game (v<profile>-<hash>-r<round>, ~650 MB)
@@ -140,7 +222,7 @@ Trained games are shared on Hugging Face, in one model repo with a folder a game
 Laya's checkpoints of the versions it plays — not every round of every version, not the decision logs. A game
 pulled from it plays at once, trained: Laya with no distillation, Jev with your own key.
 
-- In the UI, **⇩ Hugging Face** above the library lists the shared games — how Laya and Jev play each, its size,
+- In the UI, **Add game**, then **Hugging Face** lists the shared games — how Laya and Jev play each, its size,
   and what your library has of it — and downloads one (**Download**, **Update**). A game trained in your library
   is replaced only after a second click; its decision logs stay.
 - `ibgamer library hf` lists them; `ibgamer library pull <game…>` downloads (`--replace` over your own training).
@@ -156,26 +238,33 @@ read with `HF_TOKEN`, else the token `hf auth login` keeps.
 
 ### Adding a game
 
-In the UI, press **+ Add game**. A guided dialog takes a URL to a playable game in four steps:
+In the UI, press **Add game**. A guided dialog takes the address of a playable game, or an Android game's APK
+file (played on the emulator: [docs/claude-md/android.md](docs/claude-md/android.md)), in four steps:
 
 1. **Page.** The page is opened and looked at. The verdict says what draws the game and how it
-   will be read: a 2D canvas, Phaser, PixiJS or Cocos by a generic adapter. Any other canvas
+   will be read: a 2D canvas, Phaser, PixiJS, Cocos or Three.js by a generic adapter (a Three.js game by
+   its 3D scene: the objects nearest the camera, where each shows, and the page's text over it). Any other canvas
    (WebGL from another engine, a bundled one) can be read by its pixels — a small colour grid
-   each step, which works for anything but is less exact. Better, **let the trainer read the
-   game's code**: it reads the page's scripts and writes one expression that returns the game's
-   own state, which is checked on the page before it is offered. It takes a few minutes, and it
-   works for any game whose state JavaScript can reach. While it is being written the dialog shows
-   the step it is on and its time so far; you can go on to the other steps meanwhile, and **Add the
-   game** waits for it (or **Stop reading** lets go of it).
-2. **Start.** It starts by itself, on a key, or on a click you place on the page's screenshot.
-3. **Game.** Its name, how to play it in the game's own words — needed: it is what the trainer and
-   the engine are told the game is; the trainer proposes it when it read the game's code, for you
-   to check — and the score: read by the trainer from what it perceives, or a page expression you
+   each step, which works for anything but is less exact. So **the trainer reads the game's code by itself**
+   as soon as the page is open: it reads the page's scripts (of a big bundle, the game's own part)
+   and writes one expression that returns the game's own state, which is checked on the page. A game
+   that opens its state only with an option in its address (`?test`) is added with that address. It
+   takes a few minutes, and it works for any game whose state JavaScript can reach. Meanwhile the
+   dialog shows the step it is on and its time so far; you can go on to the other steps, and **Add
+   the game** waits for it (or **Stop** lets go of it). When the code cannot be read, the dialog says
+   why, and how the game is read instead.
+2. **Start.** It starts by itself, on a key, or on a click you place on the page's screenshot. A game with more on its
+   way in (a title, "New game", an episode and a difficulty, a nickname, a loading screen) needs nothing more: the first
+   **Train** has the trainer find the way into play first — it reads each screen, names the next key, click or text, then
+   checks the steps on a fresh load — and saves them as the game's start. `ibgamer start <game>` does it by itself.
+3. **Game.** Its name, how to play it, and the score. How to play is optional: leave it empty and the
+   trainer writes it, from the game's code when it could read it, else at the first training by trying
+   the controls and reading the screens. What you write yourself is kept. The score: read by the trainer from what it perceives, or a page expression you
    know. A **Next** that stays grey says what it waits for.
-4. **Engine.** Laya (local, fast; the trainer writes the rules as code and Laya learns them) or
+4. **Player.** The rules as code, Laya (local, fast; the trainer writes the rules as code and Laya learns them) or
    Jev (hosted; reads the rules as text). Training can start right away.
 
-The game's page then shows a checklist (added → rules trained → Laya taught → playable) with the
+The game's page then says how far it is (added, has rules, Laya knows it, plays in real time) with the
 next step's button. A running training or distillation shows its stages, a progress bar, the time
 left and the results so far. The first training run samples the page, asks the trainer for an
 extractor and actions, saves that first profile as v1 and then tunes it.
@@ -237,10 +326,10 @@ measure. That measure is self-reported, so a tuner could inflate it.
   frame boundary. So the same seed plays the same game, frame for frame, and two profile versions
   (or a Laya student and its teacher) are compared on identical games.
 - **Game clock** (the UI's setting, `--watch` / `--realtime` in the CLI):
-  - *Pauses for each decision, plays at real speed* (the UI's default): a step is never faster
+  - *Waits for each decision*, playing at real speed (the UI's default): a step is never faster
     than the game's own speed, and a slow decision is a pause.
-  - *Pauses for each decision, as fast as possible*: training and measuring play this way.
-  - *Never pauses*: the clock runs in real time as for a person, and the game does not wait for a
+  - *As fast as it can*, waiting for each decision: training and measuring play this way.
+  - *Real time, never waits*: the clock runs in real time as for a person, and the game does not wait for a
     decision.
 
   In real time the engine decides on a state the game has already left, and a game that allows no lateness — a
@@ -259,9 +348,11 @@ measure. That measure is self-reported, so a tuner could inflate it.
 ```
 play the best version on fixed seeds (several games at once)
   → evidence: scores, the last decisions before each end, end screens,
-    the raw frames before each failure (saved as windows), things perceived for the first time
+    the raw frames before each failure and each setback (a fall, a lost life: the game goes on),
+    things perceived for the first time
   → the trainer writes a new version + regression tests that pin its fix down
   → it must pass every regression test offline (one repair round)
+  → the numbers in its rules are practised: tried by the thousand in a simulation of the game
   → it plays the same seeds → kept only if its mean is higher
 ```
 
@@ -284,8 +375,15 @@ the trainer writes the rules (in words for Jev, as code for Laya), and Laya lear
 trainer's own options (`--decider`, `--seeds`, `--realtime --simulated`, `--plan`, …). `ibgamer laya distill`
 teaches Laya by hand.
 
-**For real time.** A game that does not wait for the player is trained for it (the setup checklist's **Train for
-real time**, the wizard's box, `ibgamer train <game> --realtime`): the rules decide late, as Laya answers live on a
+**Practice.** Some of what makes rules good is numbers: how much room to leave, from how far to brake. A training plays
+real games, a handful for each version, too few to find them. So the trainer also writes the game's moving parts as a
+small simulation, from the page's own code. It is held against the games just played, and used only where it comes to
+what they came to; the numbers are then tried there by the thousand, without the page, on the machine's own cores. The
+real game has the last word: new numbers are kept only if they play better in it. A game whose code cannot be written
+so is trained without practice, and the log says why.
+
+**For real time.** A game that does not wait for the player is trained for it (**For real time** in the
+Train dialog and the wizard, `ibgamer train <game> --realtime`): the rules decide late, as Laya answers live on a
 quiet machine and on a busy one, and a version must play well across that range. It is kept only if it plays no
 worse with the clock paused, so one version serves both clocks; one that plays better live but worse paused is
 kept for the live clock only.
@@ -303,8 +401,8 @@ games. The research behind this, with every pitfall, is in [research/KNOW-HOW.md
 ### The trainer
 
 The trainer is an LLM run through a coding-agent CLI on its own login — no API key is read. One choice for
-the whole app, not a game's: the **Trainer** pill at the top of the UI names the model in use and opens the
-choice.
+the whole app, not a game's: the UI's **Settings** page names the model in use and
+changes it.
 
 | CLI | Models | What it can read |
 |---|---|---|
@@ -317,10 +415,40 @@ of the trainer is cut off after 30 minutes (`IBGAMER_TRAINER_TIMEOUT_MINUTES`) a
 told its limit in every prompt, and a tuning that ran out of time tells the next attempt so; a lower effort answers
 sooner.
 
+Claude's own safety check can stop an answer now and then. The training then ends there and says so, and the version
+you had plays on as before.
+
 Either way the CLI gets none of this app's keys, writes nothing and saves no session. The difference in what
 they can read matters because a prompt carries text the game's page drew: with Codex, a page could talk the
 trainer into repeating a file of yours in the rules it writes. The choice is kept in `~/.ibgamer/settings.json`,
 so `ibgamer train` uses it too; `IBGAMER_TRAINER_PROVIDER` / `IBGAMER_TRAINER_MODEL` win over it.
+
+## Testing a game: its edge cases
+
+**Test** on a game's page (or `ibgamer test <game>`) uses the player the other way round: to find what is wrong with the game. The
+trainer reads the game's rules, its code and pictures of it played normally, and works out its edge cases as an expert
+tester would: everything that can be hit, how far things go, opposite keys, restarts at awkward moments, other window
+sizes. Each is tried in the real game from a fresh load, the game's rules playing up to where the case begins. Then each
+try is judged from its pictures and its readings: did it happen, did the game do right, and is everything drawn as it
+should be, with nothing missing, floating or cut off. A case that missed is tried again once, and a fault found is
+looked for a second time. It decides by itself what to try and how many, for any game, round after round, each planned
+from what the last one found, until nothing worth trying is left (40 at most; `--cases` sets fewer). The game's **Faults**
+page lists what came of each: every fault with a short video that slows down where it happens, and the place marked in
+the picture (the videos need `ffmpeg`). `edge-report.md` in the run's folder says the same. A rich game takes an hour
+or more; Stop keeps what was found.
+Faults of low severity are left out unless **Show low faults** is on in Settings (`--low-faults`).
+
+![The Faults page: the list of faults on the left, and on the right the picture of one with its place marked](docs/images/faults.png)
+
+*A test of Low Sun Canyon: 41 cases, 10 of them with faults. **Where it is** shows the place in the picture: the car cuts off
+the rider's arm and shoulder.*
+
+![A fault's video slowing down as the rider passes a car, the place marked](docs/images/fault.gif)
+
+*The same kind of fault in its video: it slows down as the rider passes, holds and marks the place, and goes on.*
+
+It takes the trainer a call to plan and one per case, and the game a play per case. The verdicts are a model's: look at
+the pictures before calling a finding a bug.
 
 ## Decision engines: Jev, Laya and the rules as code
 
@@ -331,8 +459,8 @@ so `ibgamer train` uses it too; `IBGAMER_TRAINER_PROVIDER` / `IBGAMER_TRAINER_MO
 | Setup | `TYPESAFE_API_KEY` | `ibgamer laya setup`; a game's model is downloaded, or learnt by training | none: a version trained for Laya carries them |
 
 The rules as code play as well as they are written, from the moment training writes them: they are what Laya
-learns, and what a check holds an engine against. The UI does not offer them as an engine (`ibgamer play <game>
---engine rules` still plays them). They know only what they were written for; an engine that reads the rules as
+learns, and what a check holds an engine against. They play where they are chosen (**Rules** on a game's page, `ibgamer
+play <game> --engine rules`). They know only what they were written for; an engine that reads the rules as
 text can reason about what the code did not foresee.
 
 Laya is a small model: it cannot read long rules, and without training it plays a game near chance. So a game's
@@ -376,7 +504,7 @@ the version) — and Laya plays the version's own, the active version's when non
 | `IBGAMER_HOME` | `~/.ibgamer` | the user library (`library/`) and runs (`runs/`) |
 | `IBGAMER_DAEMON_URL` | – | an IronBee DevTools daemon to use, started with this package's `TOOL_PLUGINS` |
 | `IRONBEE_DEVTOOLS_DAEMON_SCRIPT` | the installed package | the DevTools daemon to start |
-| `IBGAMER_TRAINER_PROVIDER` / `IBGAMER_TRAINER_MODEL` / `IBGAMER_TRAINER_EFFORT` | `claude-code` / its default (`opus`) / the CLI's own | the trainer's CLI (`claude-code` or `codex`), its model and its effort (`low`, `medium`, `high`, …); set, they win over the one chosen in the UI (the Trainer pill, kept in `~/.ibgamer/settings.json`) |
+| `IBGAMER_TRAINER_PROVIDER` / `IBGAMER_TRAINER_MODEL` / `IBGAMER_TRAINER_EFFORT` | `claude-code` / its default (`opus`) / the CLI's own | the trainer's CLI (`claude-code` or `codex`), its model and its effort (`low`, `medium`, `high`, …); set, they win over the one chosen in the UI (its Settings page, kept in `~/.ibgamer/settings.json`) |
 | `CLAUDE_CODE_CLI` / `CODEX_CLI` | `claude` / `codex` | the trainer CLIs' executables |
 | `IBGAMER_TRAINER_TIMEOUT_MINUTES` | `30` | how long one call of the trainer may take: one cut off is lost whole (the trainer is told its limit) |
 | `IBGAMER_HF_REPO` / `IBGAMER_HF_REVISION` | `ironbee-ai/ironbee-gamer-library` / `main` | the Hugging Face library, and the branch or commit pulled |

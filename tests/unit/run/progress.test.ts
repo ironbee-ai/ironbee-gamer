@@ -70,6 +70,19 @@ describe("ProgressTracker", (): void => {
         expect(t.progress.results).toEqual(["v1 written", "v1 scores 13.0", "v2 saved: 44.7 (was 13.0)", "not kept: 40.0 (best 44.7)"]);
     });
 
+    it("says what practice is doing, and what it found", (): void => {
+        const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 1 });
+        t.onPhase("measuring v4 on seeds 101, 202, 303");
+        t.onPhase("practice: trying numbers for v4's rules");
+        expect(states(t.progress)).toBe("ct");
+        expect(t.progress.stages[0].detail).toBe("trying numbers for v4's rules, usually 2 min");
+        t.onLog("  => v5 saved: practised numbers, 14510.0 against 10067.5 over 12 games");
+        expect(t.progress.results).toEqual(["v5 saved, its numbers found by practice: 14510.0 (was 10067.5)"]);
+        t.onPhase("iteration 1/1: the tuner is reading the runs");
+        t.onPhase("iteration 1: practising the new version's numbers");
+        expect(t.progress.stages[1].detail).toMatch(/simulation of the game/);
+    });
+
     it("counts an iteration turned away for playing worse paused, or on unseen seeds, as done", (): void => {
         let now: number = 0;
         const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 3 }, (): number => now);
@@ -111,6 +124,17 @@ describe("ProgressTracker", (): void => {
         t.onLog("  the tuner failed: claude stopped (SIGTERM): over its 30-minute limit — it was still reading and thinking: none of its answer was written");
         expect(t.progress.stages[1]).toMatchObject({ state: StageState.DONE, detail: "the tuner ran out of time (30 min)" });
         expect(t.progress.results).toContain("no version: the tuner ran out of time (its 30-minute limit): nothing of that attempt was kept");
+    });
+
+    it("says that the trainer refused, and that the rounds left are not come to for it", (): void => {
+        const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 3 }, (): number => 0);
+        t.onPhase("measuring v1 on seeds 101, 202, 303");
+        t.onPhase("iteration 1/3: the tuner is reading the runs");
+        t.onLog("  the trainer refused: Claude refused this request: its own safety check stopped the answer. No new version was written, v1 stays: training stops here");
+        expect(states(t.progress)).toBe("ddss");
+        expect(t.progress.stages[1].detail).toBe("Claude refused to write it");
+        expect(t.progress.stages[2].detail).toBe("stopped: Claude refused");
+        expect(t.progress.results).toEqual(["no version: Claude refused this request: its own safety check stopped the answer"]);
     });
 
     it("ends a run with the stages it never came to skipped, not done: training stops without a word after two failed tunings", (): void => {

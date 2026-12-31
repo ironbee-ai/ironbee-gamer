@@ -19,18 +19,22 @@
  * marked for the engine as ignored by the game.
  */
 
-import { GameBrowser } from "../devtools/client";
-import { OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
-import { ChoiceAnswer, DecisionEngine, InvalidAnswerError, Question, validateChoice } from "../engine";
+import { randomUUID } from "crypto";
+import { GameBrowser, RecordingStopped } from "../devtools/client";
+import { androidPackageOf, OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
+import { ChoiceAnswer, DecisionEngine, EngineImage, InvalidAnswerError, Question, validateChoice } from "../engine";
 import { liveFloorMs, pausedTickMs } from "../game/configs";
+import { Mark } from "../edge/clip";
 import { openRequest, perceivedKinds } from "../game/open";
 import { DecideOn, GameAction, GameDefinition, PlanConfig, Profile } from "../game/types";
 import { sleep } from "../util/time";
+import { onGameClock } from "./film";
 import { guardState, GuardResult, stateSignature } from "./guard";
 import { latencyAt, stepTimeAt } from "./latency";
 import { planInputs, planInstructions, planQuestionId, TimedInput } from "./plan";
 import { inputSteps, Resumes } from "./rounds";
 import { ExtractInfo, Extractor, PendingInput, Predicate, ScriptError } from "./sandbox";
+import { leadingUp, MAX_SETBACK_MOMENTS, NO_SETBACKS, SetbackWatch } from "./setbacks";
 
 export enum Pace {
     /** The game advances only between decisions, as fast as they come (training, measuring). */
@@ -45,6 +49,8 @@ export enum Pace {
 }
 
 const LAST_TICKS: number = 25;
+/** Watched, the game runs at most this long at once (two of its frames): a longer tick would skip what it draws between. */
+const SEEN_MS: number = 32;
 /** REALTIME: how many recent decisions tell how late the next one will act. */
 const LAG_WINDOW: number = 15;
 /**
@@ -58,6 +64,8 @@ const DEFAULT_LAG_MS: number = 30;
 /** REALTIME: the step that lands a decision's input, after the engine answered. */
 const STEP_MS: number = 5;
 const SAMPLES_PER_EPISODE: number = 6;
+/** A game whose frames would be longer than this in all (as JSON) is not kept whole. */
+const MAX_FRAMES_CHARS: number = 40_000_000;
 const DEFAULT_MAX_HOLD_MS: number = 800;
 const MIN_SUB_STEP_MS: number = 16;
 /** A tick the engine was not asked about is sent to viewers at most this often. */
@@ -115,6 +123,29 @@ export interface WindowFrameInfo extends ExtractInfo {
     unread?: boolean;
 }
 
+/** A setback (src/play/setbacks.ts) with what led to it: collected for training. */
+export interface SetbackMoment {
+    atMs: number;
+    score: number;
+    /** The state it was seen in, and decisions up to 4 s before it. */
+    state: unknown;
+    before: TickRecord[];
+    /** The raw frames up to it, and what the extractor was told with each. */
+    window: unknown[];
+    windowInfo: WindowFrameInfo[];
+}
+
+/** A game's frame with what was decided on it, kept whole for practice (src/train/practice.ts). */
+export interface GameFrame {
+    gameMs: number;
+    raw: unknown;
+    score: number;
+    /** The action in force from this frame to the next; none before the first decision. */
+    choice?: string;
+    /** The page could not be read on this frame: the extractor never saw it. */
+    unread?: boolean;
+}
+
 export interface EpisodeResult {
     episode: number;
     seed?: number;
@@ -152,6 +183,10 @@ export interface EpisodeResult {
     failureWindow?: unknown[];
     /** What the extractor was told with each of those frames (the lag, the game time, a plan's moments). */
     failureInfo?: WindowFrameInfo[];
+    /** What went wrong while the game went on (collected for training, by the profile's `setbackWhen`): how often, and the first ones. */
+    setbacks?: { count: number; error?: string; moments: SetbackMoment[] };
+    /** Every frame of the game (`collect.frames`), from its start; none when they would take too much room. */
+    frames?: GameFrame[];
     /** Things perceived for the first time after the horizon the profile was trained on. */
     novel?: NovelThing[];
     stopped?: boolean;
@@ -212,7 +247,7 @@ export interface PlayOptions {
     /** Saves each episode's end screen into this directory. */
     screenshotDir?: string;
     /** Collects training evidence: the last raw frames of a failure, and what is new after `noveltyAfterMs`. */
-    collect?: { windowFrames: number; noveltyAfterMs?: number; cropDir?: string };
+    collect?: { windowFrames: number; noveltyAfterMs?: number; cropDir?: string; /** Every frame too (EpisodeResult.frames). */ frames?: boolean };
     /** The game's own perception script (a custom adapter). */
     customScript?: string;
     /** REALTIME: how late a decision acts before any was timed (default 30 ms). */
@@ -260,6 +295,14 @@ function median(values: number[]): number | undefined {
     }
     const sorted: number[] = [...values].sort((a: number, b: number): number => a - b);
     return sorted[sorted.length >> 1];
+}
+
+/**
+ * An Android game's score expression that says no `over` (it reads the score off the screen, not the end): the state's
+ * own says it. A page's expression is the reading as it is.
+ */
+function overOf(game: GameDefinition, reading: ScoreReading, state: unknown): ScoreReading {
+    return reading.over === undefined && androidPackageOf(game.url) !== undefined ? { ...reading, over: Boolean((state as { over?: unknown } | null)?.over) } : reading;
 }
 
 /** One decision's question, as the decision log records its parts. */
@@ -338,6 +381,8 @@ export class Player {
         let videoPath: string | undefined;
         let recording: boolean = false;
         let stopped: boolean = false;
+        /** The game's clock beside this machine's, over all the episodes, for the recording to be put on it (film.ts). */
+        const marks: Mark[] = [];
         const engineMs: number[] = [];
         this.engine.warmUp?.();
         // In real time a local model is kept from idling down while the page loads and between decisions: after a
@@ -363,7 +408,7 @@ export class Player {
                     options.hooks?.onRecording?.();
                 }
                 options.hooks?.onEpisodeStart?.(ep, request.seed);
-                const result: EpisodeResult = await this.episode(options, ep, request.seed, engineMs);
+                const result: EpisodeResult = await this.episode(options, ep, request.seed, engineMs, recording && options.pace !== Pace.REALTIME ? marks : undefined);
                 episodes.push(result);
                 options.hooks?.onEpisodeEnd?.(result);
                 if (result.stopped) {
@@ -374,10 +419,12 @@ export class Player {
         } finally {
             stopWarm?.();
             if (recording) {
-                videoPath = await this.browser
-                    .stopRecording()
-                    .then((r: { filePath?: string }): string | undefined => r.filePath)
-                    .catch((): undefined => undefined);
+                const { filePath, startedAt }: RecordingStopped = await this.browser.stopRecording().catch((): RecordingStopped => ({}));
+                videoPath = filePath;
+                if (filePath && startedAt !== undefined && marks.length > 1) {
+                    options.hooks?.onPhase?.("making the video");
+                    videoPath = await onGameClock(filePath, marks.map((m: Mark): Mark => ({ ...m, wallMs: Math.max(0, m.wallMs - startedAt) })));
+                }
             }
         }
         const scores: number[] = episodes.map((e: EpisodeResult): number => e.score);
@@ -395,7 +442,7 @@ export class Player {
         };
     }
 
-    private async episode(options: PlayOptions, episode: number, seed: number | undefined, allEngineMs: number[]): Promise<EpisodeResult> {
+    private async episode(options: PlayOptions, episode: number, seed: number | undefined, allEngineMs: number[], marks?: Mark[]): Promise<EpisodeResult> {
         const { game, profile } = options;
         const extractor: Extractor = new Extractor(profile.extractor, seed);
         const askWhen: Predicate | undefined = profile.askWhen ? new Predicate(profile.askWhen, ["state"], seed) : undefined;
@@ -426,8 +473,20 @@ export class Player {
         const actionCounts: Record<string, number> = {};
         const window: unknown[] = [];
         const windowInfo: WindowFrameInfo[] = [];
+        const setbackWatch: SetbackWatch | undefined =
+            options.collect && profile.setbackWhen && profile.setbackWhen !== NO_SETBACKS ? new SetbackWatch(profile.setbackWhen, seed) : undefined;
+        const setbacks: SetbackMoment[] = [];
+        let setbackCount: number = 0;
+        /** The whole game, when asked for: dropped once it would take too much room. */
+        let frames: GameFrame[] | undefined = options.collect?.frames ? [] : undefined;
+        let mostFrames: number = Infinity;
         const firstSeen: Map<string, { atMs: number; example: Record<string, unknown> }> = new Map();
+        /** The action in force: the last one decided. */
+        let lastChoice: string | undefined;
         let gameMs: number = 0;
+        /** The game time filmed so far, the episodes before this one and the way in with it. */
+        let filmedMs: number = marks?.[marks.length - 1]?.gameMs ?? 0;
+        marks?.push({ wallMs: Date.now(), gameMs: filmedMs });
         /** Wall time the game may have reached by now at its own speed (WATCH). */
         let dueAt: number = Date.now();
         /** REALTIME: the page's clock at the start, and the wall time of the last observation (a tick is timed from it). */
@@ -514,9 +573,47 @@ export class Player {
                 scoreErrors++;
             }
             const reading: ScoreReading = game.score.expression
-                ? (result.score ?? {})
+                ? overOf(game, result.score ?? {}, state)
                 : { over: Boolean((state as { over?: unknown })?.over), score: numberOr((state as { score?: unknown })?.score, 0) };
+            if (frames) {
+                if (frames.length === 0) {
+                    mostFrames = Math.floor(MAX_FRAMES_CHARS / Math.max(1, (JSON.stringify(result.raw) ?? "").length));
+                }
+                frames.push({ gameMs, raw: result.raw, score: numberOr(reading.score, 0), ...(lastChoice !== undefined ? { choice: lastChoice } : {}), ...(result.readError ? { unread: true } : {}) });
+                if (frames.length > mostFrames) {
+                    frames = undefined;
+                }
+            }
+            // The game's end is its own evidence; a frame with no state says nothing.
+            if (setbackWatch && !reading.over && !isExtractorErrorState(state) && setbackWatch.began(state, result.raw, gameMs)) {
+                setbackCount++;
+                if (setbacks.length < MAX_SETBACK_MOMENTS) {
+                    setbacks.push({ atMs: gameMs, score: numberOr(reading.score, 0), state, before: leadingUp(ticks, gameMs), window: [...window], windowInfo: [...windowInfo] });
+                }
+            }
             return { raw: result.raw, reading, state, signature: stateSignature(state) };
+        };
+
+        /** The clock paused: one step of the page, kept to the game's own speed where it is watched. */
+        const advance: (request: StepRequest, ms: number) => Promise<StepResult> = async (request: StepRequest, ms: number): Promise<StepResult> => {
+            const result: StepResult = await this.browser.step(request);
+            gameMs += ms;
+            filmedMs += ms;
+            if (ms > 0) {
+                marks?.push({ wallMs: Date.now(), gameMs: filmedMs });
+            }
+            if (watch && ms > 0) {
+                // Not ahead of the game's own speed; behind it (a decision took longer) is not made up for later.
+                const target: number = dueAt + ms;
+                const now: number = Date.now();
+                if (target > now) {
+                    await sleep(target - now);
+                    dueAt = target;
+                } else {
+                    dueAt = now;
+                }
+            }
+            return result;
         };
 
         const step: (request: StepRequest) => Promise<StepResult> = async (request: StepRequest): Promise<StepResult> => {
@@ -543,21 +640,20 @@ export class Player {
                 }
                 return result;
             }
-            const result: StepResult = await this.browser.step(request);
             const advanced: number = request.advanceMs ?? 0;
-            gameMs += advanced;
-            if (watch && advanced > 0) {
-                // Not ahead of the game's own speed; behind it (a decision took longer) is not made up for later.
-                const target: number = dueAt + advanced;
-                const now: number = Date.now();
-                if (target > now) {
-                    await sleep(target - now);
-                    dueAt = target;
-                } else {
-                    dueAt = now;
-                }
+            if (!watch || game.android || advanced <= SEEN_MS) {
+                return advance(request, advanced);
             }
-            return result;
+            // Watched, the frames between two decisions are seen too: the same time in short parts, the input in the first.
+            const first: StepResult = await advance({ ...request, advanceMs: SEEN_MS, observe: false }, SEEN_MS);
+            let pageError: string | undefined = first.pageError;
+            let left: number = advanced - SEEN_MS;
+            for (; left > SEEN_MS; left -= SEEN_MS) {
+                pageError ??= (await advance({ advanceMs: SEEN_MS, observe: false }, SEEN_MS)).pageError;
+            }
+            const last: StepResult = await advance({ advanceMs: left, ...(request.observe !== undefined ? { observe: request.observe } : {}) }, left);
+            pageError ??= last.pageError;
+            return { ...last, ...(pageError ? { pageError } : {}) };
         };
 
         /** Simulated lag: inputs decided but not landed yet, in the order they land (game time). */
@@ -586,7 +682,6 @@ export class Player {
         const playStarted: number = Date.now();
         let current: Observed = observe(await step({ advanceMs: 0 }));
 
-        let lastChoice: string | undefined;
         /** The mouse button is held down (the last action held the pointer). */
         let pointerHeld: boolean = false;
         let lastSignature: string | undefined;
@@ -686,6 +781,8 @@ export class Player {
                     hold: action.keys ?? [],
                     ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                     ...(action.click ? { click: action.click } : {}),
+                    ...(action.swipe ? { swipe: action.swipe } : {}),
+                    ...(action.clickOn ? { clickOn: action.clickOn, ifShown: true } : {}),
                     advanceMs: 0,
                     observe: false,
                 });
@@ -937,6 +1034,9 @@ export class Player {
                         samples.push(record);
                     }
                     lastChoice = action.id;
+                    if (frames?.length) {
+                        frames[frames.length - 1].choice = action.id;
+                    }
 
                     // Input: the action's keys (and pointer) held — held again, they stay down — and a click only when
                     // just decided: a decision that stands (unasked, or no answer that was an action) does not click again.
@@ -944,6 +1044,9 @@ export class Player {
                         hold: action.keys ?? [],
                         ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                         ...(action.click && answer ? { click: action.click } : {}),
+                        // A swipe as a click: only when just decided.
+                        ...(action.swipe && answer ? { swipe: action.swipe } : {}),
+                        ...(action.clickOn && answer ? { clickOn: action.clickOn, ifShown: true } : {}),
                     };
                     pointerHeld = !!action.pointer;
                 }
@@ -1023,6 +1126,8 @@ export class Player {
             finalReading: current.reading,
             ...(endScreenshot ? { endScreenshot } : {}),
             ...(options.collect && over ? { failureWindow: [...window], failureInfo: [...windowInfo] } : {}),
+            ...(setbackWatch ? { setbacks: { count: setbackCount, ...(setbackWatch.error !== undefined ? { error: setbackWatch.error } : {}), moments: setbacks } } : {}),
+            ...(frames ? { frames } : {}),
             ...(novel ? { novel } : {}),
             ...(stopped ? { stopped: true } : {}),
         };
@@ -1068,6 +1173,12 @@ export class Player {
         return choices;
     }
 
+    /** The screen as a picture for the engine, under a ref no text holds; none when the browser has no picture of it. */
+    private async screenPicture(width: number): Promise<EngineImage | undefined> {
+        const png: Buffer | undefined = await this.browser.screenImage?.(width).catch((): undefined => undefined);
+        return png ? { ref: `ibgamer-screen-${randomUUID()}`, png } : undefined;
+    }
+
     /** One decision: the state and the actions (an ignored one marked), the goal and the rules. */
     async decide(
         game: GameDefinition,
@@ -1079,9 +1190,20 @@ export class Player {
         const question: DecisionQuestion = decisionQuestion(game, profile, fruitless);
         const { criteria, instructions } = question.action;
         const ids: string[] = profile.actions.map((a: GameAction): string => a.id);
+        // The screen beside the state, for an engine that takes pictures and a profile that shows it.
+        const picture: EngineImage | undefined = profile.screen && this.engine.seesImages ? await this.screenPicture(profile.screen.width) : undefined;
+        const asked: Record<string, unknown> = picture ? { game: state, screen: picture.ref } : { game: state };
+        const shown: DecisionQuestion = picture
+            ? {
+                action: {
+                    ...question.action,
+                    instructions: { ...question.action.instructions, instructions: `${question.action.instructions.instructions}\n\`screen\` is the game's screen as the player sees it now.` },
+                },
+            }
+            : question;
         for (let attempt: number = 0; ; attempt++) {
             const started: number = Date.now();
-            const response: { answers: Record<string, unknown> } = await this.engine.ask({ game: state }, question);
+            const response: { answers: Record<string, unknown> } = await this.engine.ask(asked, shown, picture ? [picture] : undefined);
             try {
                 const answer: ChoiceAnswer = validateChoice(response.answers?.action, ids);
                 onDecision?.({ state, criteria, instructions, ...answer, ms: Date.now() - started });

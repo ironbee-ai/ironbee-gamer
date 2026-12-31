@@ -5,6 +5,7 @@
  */
 
 import type { RunProgress } from "./progress";
+import type { EdgeReport } from "../edge/types";
 import { EpisodeResult } from "../play/player";
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
@@ -15,6 +16,8 @@ export enum RunKind {
     TRAIN = "train",
     /** Jev teaches, Laya learns: a local checkpoint for the game. */
     DISTILL = "distill",
+    /** The game's edge cases worked out, tried and judged (src/edge/). */
+    TEST = "test",
 }
 
 export enum RunStatus {
@@ -56,6 +59,8 @@ export interface RunRecord {
     engine: string;
     status: RunStatus;
     phase: string;
+    /** When the step `phase` names began. */
+    phaseAt?: number;
     startedAt: number;
     endedAt?: number;
     settings: { episodes: number; gameSeconds: number; seeds?: number[]; pace?: string; iterations?: number; realtime?: boolean; note?: string; rounds?: number; minRows?: number };
@@ -70,6 +75,8 @@ export interface RunRecord {
     savedVersions?: number[];
     /** Training and distillation: how far it has got (its stages, the current one's share, the time left). */
     progress?: RunProgress;
+    /** A test: the edge cases tried so far, and what came of each. */
+    edge?: EdgeReport;
     /** Train with something to check: the engine and clock, each check (before the fix, after it), the outcome and what was done. */
     improve?: { engine: string; live: boolean; before?: CheckSummary; after?: CheckSummary; outcome?: string; done?: string[] };
 }
@@ -119,6 +126,9 @@ const RUN_ID: RegExp = /^[\w-]{6,80}$/;
 const RUN_FILE: RegExp = /^([\w][\w.-]{0,160}\/){0,3}[\w][\w.-]{0,160}$/;
 
 export class RunStore {
+    /** When each run's file was last written, as this store last read or wrote it. */
+    private readonly seenAt: Map<string, number> = new Map<string, number>();
+
     constructor(readonly dir: string) {}
 
     runDir(id: string): string {
@@ -135,6 +145,23 @@ export class RunStore {
         const tmp: string = `${file}.tmp`;
         writeFileSync(tmp, JSON.stringify(record, null, 2));
         renameSync(tmp, file);
+        this.seenAt.set(record.id, statSync(file).mtimeMs);
+    }
+
+    /** `record` as its file has it now, when another process wrote it since (`ibgamer film-faults` beside the UI); else as it is. */
+    fresh(record: RunRecord): RunRecord {
+        try {
+            const file: string = path.join(this.dir, record.id, "run.json");
+            const at: number = statSync(file).mtimeMs;
+            if (at === this.seenAt.get(record.id)) {
+                return record;
+            }
+            const read: RunRecord = JSON.parse(readFileSync(file, "utf-8")) as RunRecord;
+            this.seenAt.set(record.id, at);
+            return read;
+        } catch {
+            return record; // gone, or unreadable
+        }
     }
 
     /** A file of a run's (its video, a screenshot), by its path in the run's directory; never one a link takes out of it. */
@@ -168,6 +195,7 @@ export class RunStore {
                     record.status = RunStatus.STOPPED;
                     record.phase = "ended when the app stopped";
                 }
+                this.seenAt.set(record.id, statSync(file).mtimeMs);
                 out.push(record);
             } catch {
                 // an unreadable record is skipped

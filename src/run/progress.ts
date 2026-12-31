@@ -31,6 +31,8 @@ export interface RunProgress {
     eta?: string;
     /** What came out so far, in order. */
     results: string[];
+    /** When the step the current stage is at began: set by whoever keeps the run. */
+    stepAt?: number;
 }
 
 /**
@@ -216,18 +218,25 @@ export class ProgressTracker {
     private trainPhase(text: string): void {
         let m: RegExpExecArray | null;
         if (/^setting up/.test(text)) {
-            this.enter(0, /writing/.test(text) ? "the trainer (an LLM) writes the extractor, the actions and the rules — usually 10–25 min" : "sampling the game");
+            this.enter(0, /writing/.test(text) ? "the trainer (an LLM) writes the extractor, the actions and the rules, usually 10 to 25 min" : "sampling the game");
         } else if ((m = /has no teacher: the trainer writes one/.exec(text))) {
             this.stages[this.current].detail = "the trainer writes the rules as code";
         } else if ((m = /^measuring v(\d+)/.exec(text))) {
             this.enter(this.next("Measuring"), `v${m[1]} plays the training seeds`);
+        } else if ((m = /^practice: (.*)/.exec(text))) {
+            this.stages[this.current].detail = `${m[1]}${/simulation/.test(m[1]) ? ", usually 5 to 10 min" : /^trying/.test(m[1]) ? ", usually 2 min" : ""}`;
+        } else if (/^iteration \d+: practising/.test(text)) {
+            this.stages[this.current].detail = "the numbers in the new rules are tried in a simulation of the game, usually 2 min";
         } else if ((m = /^iteration (\d+)\/\d+: the tuner is reading the runs/.exec(text))) {
             const index: number = this.firstIteration + Number(m[1]) - 1;
-            this.enter(index, "the trainer (an LLM) reads the games and writes a better version — usually 10–25 min");
+            this.enter(index, "the trainer (an LLM) reads the games and writes a better version, usually 10 to 25 min");
             this.iterationStartedAt = this.now();
             this.estimate();
         } else if ((m = /^iteration (\d+): playing the new version/.exec(text))) {
             this.enter(this.firstIteration + Number(m[1]) - 1, "the new version plays the training seeds");
+        } else {
+            // Any other step of the current stage: said as the trainer names it.
+            this.stages[this.current].detail = text;
         }
     }
 
@@ -240,6 +249,8 @@ export class ProgressTracker {
         } else if ((m = /^=> v(\d+) saved: ([\d.]+) beats ([\d.]+)/.exec(line))) {
             this.results.push(`v${m[1]} saved: ${m[2]} (was ${m[3]})`);
             this.iterationDone(`kept as v${m[1]}: ${m[2]}`);
+        } else if ((m = /^=> v(\d+) saved: practised numbers, ([\d.]+) against ([\d.]+)/.exec(line))) {
+            this.results.push(`v${m[1]} saved, its numbers found by practice: ${m[2]} (was ${m[3]})`);
         } else if ((m = /^=> not kept: ([\d.]+) does not beat ([\d.]+)/.exec(line))) {
             this.results.push(`not kept: ${m[1]} (best ${m[2]})`);
             this.iterationDone(`not better: ${m[1]}`);
@@ -249,6 +260,10 @@ export class ProgressTracker {
         } else if ((m = /^=> not kept: ([\d.]+) beats [\d.]+ on the training seeds, but on seeds it is never shown it plays ([\d.]+) against ([\d.]+)/.exec(line))) {
             this.results.push(`not kept: ${m[1]}, but ${m[2]} on unseen seeds (best ${m[3]})`);
             this.iterationDone(`not kept: worse on unseen seeds (${m[2]})`);
+        } else if ((m = /^the trainer refused: ([^.]*)\./.exec(line))) {
+            this.results.push(`no version: ${m[1]}`);
+            this.iterationDone("Claude refused to write it");
+            this.skipRest("stopped: Claude refused");
         } else if ((m = /^the tuner failed: (.*)/.exec(line))) {
             // Cut off at its time limit, it wrote nothing: said as that, not as a failure of what it wrote.
             const outOfTime: RegExpExecArray | null = /over its (\d+)-minute limit/.exec(m[1]);
@@ -258,11 +273,16 @@ export class ProgressTracker {
             this.results.push(`no version: playing it failed (${m[1].slice(0, 80)})`);
             this.iterationDone("playing it failed");
         } else if (TRAINING_STOPS.test(line) || TOP_SCORE_REACHED.test(line)) {
-            for (const s of this.stages) {
-                if (s.state === StageState.TODO) {
-                    s.state = StageState.SKIPPED;
-                    s.detail = TOP_SCORE_REACHED.test(line) ? "not needed: the top score is reached" : "stopped: the last versions did not score higher";
-                }
+            this.skipRest(TOP_SCORE_REACHED.test(line) ? "not needed: the top score is reached" : "stopped: the last versions did not score higher");
+        }
+    }
+
+    /** No stage still to do is come to: why. */
+    private skipRest(why: string): void {
+        for (const s of this.stages) {
+            if (s.state === StageState.TODO) {
+                s.state = StageState.SKIPPED;
+                s.detail = why;
             }
         }
     }

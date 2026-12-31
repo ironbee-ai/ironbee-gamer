@@ -6,7 +6,8 @@ small JSON state (`extract(raw, memory)` over a generic perception adapter's raw
 **decision engine** (Jev hosted, or Laya local and fine-tuned per game) picks every move, and the
 **trainer** (an LLM through a coding-agent CLI: the Claude Code CLI, or the Codex CLI) writes and keeps improving the profile from the
 games it plays. The browser belongs to an IronBee DevTools daemon; the game tools run inside it as a
-tool plugin. A CLI (`ibgamer`) and a local web UI with a live view (`ibgamer ui`, port 1986).
+tool plugin. Android games (`android-app://<package>`) are played on an emulator this process drives over its gRPC,
+their clock held by a Frida agent. A CLI (`ibgamer`) and a local web UI with a live view (`ibgamer ui`, port 1986).
 
 Core principle: **the state carries features, never the answer.** The trainer shapes the logic (what
 the state computes) and the rules (the instructions); the engine makes every live decision. A field
@@ -25,22 +26,25 @@ then learns them by distillation.
 - **Training** (setup, tuning, regression tests, novelty) — @docs/claude-md/training.md
 - **Engines** (Jev, Laya, distillation) — @docs/claude-md/engines.md
 - **Train: check, fix, check again** (the one button: an engine on a clock checked beside its rules, what loses fixed or a higher score trained, checked again — nobody diagnoses by hand) — @docs/claude-md/improve.md
+- **Test: the edge cases** (a game tested, not played: its edge cases worked out by the trainer, tried, judged from pictures) — @docs/claude-md/edge-cases.md
 - **The game tools** (the DevTools plugin, page-side adapters) — @docs/claude-md/devtools-plugin.md
-- **Adding a game** (the wizard, the page reader, the PixiJS adapter, run progress) — @docs/claude-md/adding-games.md
+- **Adding a game** (the wizard, the way in found by the trainer, the page reader, the PixiJS and Three.js adapters, run progress) — @docs/claude-md/adding-games.md
+- **Android games** (the emulator, the frozen clock through Frida, the screen as the pixel grid, the way in) — @docs/claude-md/android.md
 - **Real-time plans for a slow engine** (the design, built 2026-09-29; read when working on them) — docs/design/realtime-plans.md
 
 ## Tech Stack
 - TypeScript → CommonJS (`dist/`), Node.js ≥22; `commander` (CLI), `ws` (live view), `undici` (engine HTTP/2 pool)
 - `@ironbee-ai/devtools` — the daemon that owns the browser (the installed package unless `IRONBEE_DEVTOOLS_DAEMON_SCRIPT` or `IBGAMER_DAEMON_URL` says otherwise)
+- Android (optional): the SDK's emulator and adb, `@grpc/grpc-js` + `@grpc/proto-loader` (the emulator's gRPC), `frida` (the frozen clock)
 - `jest` + `ts-jest`, `eslint` v9 + `@typescript-eslint`
 - Python (optional, for Laya): `laya/finetune.py`, `laya/serve.py` over `pip install "laya[serve]"`
 
 ## Scripts
 ```
-npm run build       esbuild per-file src→dist + tsc --emitDeclarationOnly + the plugin bundle (dist/devtools-plugin/game-tools.mjs) + the UI's static files
+npm run build       esbuild per-file src→dist + tsc --emitDeclarationOnly + the plugin bundle (dist/devtools-plugin/game-tools.mjs) + the UI (`ui/`, React and Tailwind, type checked and built by Vite into dist/server/ui)
 npm run lint        eslint .
 npm test            jest (unit); IBGAMER_E2E=1 npx jest tests/integration also runs the plugin in a real daemon (build first)
-npm run ui          the web UI (node dist/cli/main.js ui, port 1986); npm start -- <command> runs the CLI, `npm link` puts `ibgamer` on PATH
+npm run ui          the web UI (node dist/cli/main.js ui, port 1986); `npx vite ui` beside it serves the page from its sources; npm start -- <command> runs the CLI, `npm link` puts `ibgamer` on PATH
 ```
 
 ---
@@ -52,7 +56,7 @@ npm run ui          the web UI (node dist/cli/main.js ui, port 1986); npm start 
 - **Always** use curly braces for `if/else/for/while`. 4-space indentation, double quotes, semicolons. Private members without an underscore prefix.
 - Prefer `enum` over string-literal unions for closed sets (`Perception`, `DecideOn`, `EngineKind`, `Pace`, …).
 - Page-side scripts (`src/devtools-plugin/page/`) are handed to Playwright as functions: self-contained, no imports, no module-level references.
-- ESLint covers `src/`; run `npm run lint` before considering a task done.
+- ESLint covers `src/`; `ui/` is checked by `npx tsc -p ui/tsconfig.json`; run `npm run lint` before considering a task done.
 
 ### Invariants (tests pin them)
 - The division of labor: no advice field reaches the engine (`guardState`); the score expression is read for measuring only and never becomes a state field.

@@ -106,6 +106,7 @@ describeLive("game tools in a DevTools daemon", (): void => {
             "cookies.html",
             "partitioned.html",
             "menu.html",
+            "title.html",
             "zone.html",
             "rng.html",
             "buffers.html",
@@ -153,6 +154,20 @@ describeLive("game tools in a DevTools daemon", (): void => {
                         res.end();
                     }
                 }, Number(new URL(req.url ?? "", url).searchParams.get("ms") ?? 0) / pieces);
+                return;
+            }
+            if (at === "/beside.html") {
+                // A game beside a picture that takes its time (?src=…): the load event waits for it.
+                const src: string = new URL(req.url ?? "", url).searchParams.get("src") ?? "";
+                res.writeHead(200, { "content-type": "text/html" });
+                res.end(`<!doctype html><canvas></canvas><script>window.ready = true;</script><img src="${src}">`);
+                return;
+            }
+            if (at === "/late.svg") {
+                setTimeout((): void => {
+                    res.writeHead(200, { "content-type": "image/svg+xml" });
+                    res.end('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+                }, 1_500);
                 return;
             }
             if (at === "/redirect") {
@@ -701,6 +716,28 @@ describeLive("game tools in a DevTools daemon", (): void => {
         expect(big.ms).toBeGreaterThanOrEqual(17_000);
     }, 90_000);
 
+    it("opens a page whose load event another host's file holds for ever — an ad that never answers —, and waits for the page's own", async (): Promise<void> => {
+        const opened: (src: string) => Promise<{ raw: unknown; ms: number }> = async (src: string): Promise<{ raw: unknown; ms: number }> => {
+            const started: number = Date.now();
+            const raw: unknown = await afterBoot(`beside.html?src=${encodeURIComponent(src)}`, "({ ready: window.ready, state: document.readyState })");
+            return { raw, ms: Date.now() - started };
+        };
+        const ad: { raw: unknown; ms: number } = await opened(`${otherUrl}held?ms=60000`);
+        expect(ad.raw).toEqual({ ready: true, state: "interactive" });
+        expect(ad.ms).toBeLessThan(35_000);
+        expect((await opened(`${url}held?ms=18000`)).raw).toEqual({ ready: true, state: "complete" });
+    }, 90_000);
+
+    it("waits, when a step asks to settle, for a picture the game shows in play: its game time runs faster than the network", async (): Promise<void> => {
+        await afterBoot("beside.html?src=", "null");
+        // Reads whether the picture is there, and puts it on the page the first time.
+        const read: string = `(() => { let i = document.getElementById("late"); if (!i) { i = new Image(); i.id = "late"; i.src = "${url}late.svg"; document.body.append(i); } return i.naturalWidth; })()`;
+        await client.open({ url: `${url}beside.html?src=`, adapters: [], read, score: "({ over: false, score: 0 })", bootMs: 100 });
+        await client.step({});
+        expect((await client.step({ advanceMs: 1000 })).raw).toBe(0);
+        expect((await client.step({ settle: true })).raw).toBe(10);
+    }, 30_000);
+
     it("boots a frozen page through a big file still coming: every boot frame waits while its data comes, however long it has been open", async (): Promise<void> => {
         const started: number = Date.now();
         // One file coming in pieces over 7 s: past the 5 s a boot frame gives a request with no data coming.
@@ -875,6 +912,29 @@ describeLive("game tools in a DevTools daemon", (): void => {
             await client.step({ click: true, advanceMs: 16 });
         }
         expect((await client.step({})).raw).toEqual({ page: "play", hits: 3, misses: 0 });
+    });
+
+    it("clicks a page element by its selector and types text into what has the focus: a way in made of page elements", async (): Promise<void> => {
+        await client.open({ url: `${url}title.html`, adapters: [], read: "window.state()", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c" });
+        expect((await client.step({ clickOn: "#play", advanceMs: 16 })).raw).toMatchObject({ screen: "name" });
+        // An action's click on a button that is not there now is no error, by its text as by its id.
+        expect((await client.step({ clickOn: 'button:has-text("Missing")', ifShown: true, advanceMs: 16 })).raw).toMatchObject({ screen: "name" });
+        await expect(client.step({ clickOn: "#missing", advanceMs: 16 })).rejects.toThrow(/nothing to click: #missing/);
+        await client.step({ clickOn: "#nick", advanceMs: 16 });
+        // Each character a key going down and up, which the step waits to reach the page: then Enter takes the name.
+        expect((await client.step({ type: "Player 1", press: ["Enter"], advanceMs: 16 })).raw).toEqual({ screen: "playing", nick: "Player 1", keysDown: 9 });
+    });
+
+    it("types the text a page expression gives — the seed's own, on a seeded page — and nothing for anything else", async (): Promise<void> => {
+        const typed = async (seed: number | undefined, typeFrom: string): Promise<unknown> => {
+            await client.open({ url: `${url}title.html`, adapters: [], read: "window.state()", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c", ...(seed !== undefined ? { seed } : {}) });
+            await client.step({ clickOn: "#play", advanceMs: 16 });
+            await client.step({ clickOn: "#nick", advanceMs: 16 });
+            return (await client.step({ type: "P", typeFrom, press: ["Enter"], advanceMs: 16 })).raw;
+        };
+        expect(await typed(202, "'-' + window.__ibgamer.seed")).toMatchObject({ screen: "playing", nick: "P-202" });
+        expect(await typed(undefined, "window.__ibgamer && window.__ibgamer.seed")).toMatchObject({ screen: "playing", nick: "P" });
+        expect(await typed(7, "'ğ'")).toMatchObject({ nick: "P" });
     });
 
     it("reproduces a course from a seed, and a new page load resets it", async (): Promise<void> => {

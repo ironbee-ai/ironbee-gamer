@@ -8,7 +8,7 @@
  * live decision; the state carries features, never the answer.
  */
 
-import { PixelGrid, Viewport } from "../devtools/protocol";
+import { PixelGrid, SwipePath, Viewport } from "../devtools/protocol";
 import { EngineKind } from "../engine/types";
 
 export enum Perception {
@@ -20,10 +20,20 @@ export enum Perception {
     PIXI = "pixi",
     /** The Cocos adapter: any game on the Cocos engine (Creator 2.x / 3.x, cocos2d-js), read from the `cc` global. */
     COCOS = "cocos",
+    /**
+     * The Three.js adapter: any Three.js game (a module or bundled build too: it is caught through the hook Three.js
+     * announces its scenes and renderers to), read from its main scene and the page's text over it.
+     */
+    THREE = "three",
     /** Pixel perception: the largest canvas as a small colour grid — any game a canvas shows, less exact. */
     PIXELS = "pixels",
     /** The game's own page script (`script`) and read expression (`read`). */
     CUSTOM = "custom",
+    /**
+     * An Android game built with Unity (IL2CPP): its own objects, read in its process through Frida — every live instance
+     * of its MonoBehaviour classes, where it is and its plain fields (src/device/agents/unity.js).
+     */
+    UNITY = "unity",
 }
 
 export interface GamePerception {
@@ -35,7 +45,8 @@ export interface GamePerception {
     /**
      * Custom: the page expression that reads the raw input. Phaser: one that reads the game's own
      * state instead of the generic dump (`window.__ibgamer.phaser.game()` is the game), the adapter
-     * still installed (seeded RNG, frame-exact boot).
+     * still installed (seeded RNG, frame-exact boot). Three.js: one that reads the game's own objects
+     * (`window.__ibgamer.three.scene()` is its main scene), the adapter still installed.
      */
     read?: string;
     /** What that raw input looks like, in words (for the tuner). */
@@ -55,6 +66,17 @@ export interface InputStep {
     holdFrom?: string;
     hold?: string[];
     click?: boolean | { x: number; y: number };
+    /** A swipe: a finger (the mouse) from one point to another over `ms`; several, as many fingers at once. */
+    swipe?: SwipePath | SwipePath[];
+    /** A page element clicked at its centre (a CSS selector): a menu's button outside the game's canvas. */
+    clickOn?: string;
+    /** Text typed, a key at a time (printable ASCII): a name the game asks for before it starts. */
+    type?: string;
+    /**
+     * A page expression giving the text typed after `type` (printable ASCII; anything else, or nothing, types nothing):
+     * a start that differs by the seed — `window.__ibgamer.seed` is the game's seed — so each seed plays another level.
+     */
+    typeFrom?: string;
     /**
      * Real time waited after the input, the clock still frozen (ms): what runs in real time — a CSS
      * animation the game starts on the end of (an intro) — then ends at the same game time in every run.
@@ -80,6 +102,11 @@ export interface GameScore {
     label: string;
     /** The most a game can score (100 % of a level, say): a game that reaches it is won, and training stops there. */
     max?: number;
+    /**
+     * An Android game: its expression reads the screen's text too — `ocr`, its lines with where each is, read every half
+     * second of game time — the score as the game shows it, apart from the extractor (src/device/score-reader.ts).
+     */
+    ocr?: boolean;
 }
 
 export interface GameBudgets {
@@ -90,19 +117,39 @@ export interface GameBudgets {
     trainSeconds?: number;
 }
 
+/** An Android game: what installs and starts it (its address is `android-app://<package>`). */
+export interface AndroidApp {
+    /** The APK, a file in the game's folder, installed when the emulator does not have the app. */
+    apk?: string;
+    /** The activity started (`.MainActivity`, or its full class name); default: the app's launcher activity. */
+    activity?: string;
+}
+
 export interface GameDefinition {
     /** Directory name in the library: lowercase letters, digits and dashes. */
     id: string;
     name: string;
     description?: string;
+    /** The game's page (http/https), or an Android game's app: `android-app://<package>` (played on an emulator). */
     url: string;
-    /** The game's own instructions, as a player reads them: the goal every decision is asked under. */
+    /** An Android game's APK and activity. Such a game is read by its screen (pixels) and scored from its state. */
+    android?: AndroidApp;
+    /**
+     * The game's own instructions, as a player reads them: the goal every decision is asked under. Empty: nobody wrote
+     * it when the game was added, and its first training has the trainer write it (src/reader/goal-writer.ts).
+     */
     goal: string;
     perception: GamePerception;
     viewport?: Viewport;
     /** Game time the page boots in, frame by frame, before the first step (ms). */
     bootMs?: number;
     start?: InputStep[];
+    /**
+     * The `start` was found by the trainer, step by step from what the page showed, and checked to reach play on a
+     * fresh load (src/reader/start-finder.ts): a training takes it as it is. Without it, Train finds the way in first —
+     * a start picked by hand (a key, a click) may stop on a menu, and a game set up on its menu learns the menu.
+     */
+    startFound?: boolean;
     /**
      * What takes the game on when it waits for the player between rounds (a level's end screen that
      * asks for a click): run as a player would, whenever the score expression reports `waiting`.
@@ -178,8 +225,21 @@ export interface GameAction {
     keys?: string[];
     /** One click on the game: its centre (true), or a point as fractions of its width and height. */
     click?: boolean | { x: number; y: number };
-    /** The mouse button held down while this action is in force (charge-and-release games): at the centre (true) or a point. */
-    pointer?: boolean | { x: number; y: number };
+    /**
+     * The mouse button held down while this action is in force (charge-and-release games): at the centre (true) or a point;
+     * on a touch screen, several points hold as many fingers.
+     */
+    pointer?: boolean | { x: number; y: number } | Array<{ x: number; y: number }>;
+    /**
+     * A swipe when the action is decided (as a click is): a finger from one point to another over `ms` (default 150),
+     * points as fractions of the game; several swipes are as many fingers at once (a pinch).
+     */
+    swipe?: SwipePath | SwipePath[];
+    /**
+     * One click on a page element, by its selector (a CSS one, or its text: `button:has-text("Continue")`): a button beside
+     * or over the game, where no point of the game's own canvas is. Not shown, nothing is clicked.
+     */
+    clickOn?: string;
 }
 
 /**
@@ -246,6 +306,12 @@ export interface Profile {
      */
     askWhen?: string;
     /**
+     * A JavaScript expression over `state` and `raw`: true while something has just gone wrong for the player though the
+     * game goes on (a fall, a life lost), or a count that goes up with each. Only watched while training: those moments
+     * are shown to the tuner as a game's end is. "false": in this game every mistake ends it.
+     */
+    setbackWhen?: string;
+    /**
      * The same rules as code: `function teach(state) { … }` returns an action id, or probabilities
      * by action id. It labels states for training a small local engine (Laya distillation) and plays
      * when chosen as the engine (the rules engine); it is never put into a state.
@@ -269,6 +335,12 @@ export interface Profile {
      * the clock running; paused, the profile plays one decision a tick as any other.
      */
     plan?: PlanConfig;
+    /**
+     * The engine is shown the screen too, as a picture `width` pixels across, beside the state (`{ game, screen }`): only
+     * an engine that takes pictures (Jev) — the others, and the rules, decide on the state alone. What a picture shows
+     * that the extractor does not compute (a 3D scene, a game no adapter reads) the engine reads itself.
+     */
+    screen?: { width: number };
     tests: RegressionTest[];
     results?: ProfileResults;
 }

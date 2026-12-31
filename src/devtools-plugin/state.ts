@@ -32,6 +32,13 @@ export interface GameSessionState {
     ownContext?: boolean;
 }
 
+/** What the page is loading, followed for the whole game (open.ts's InFlight). */
+export interface PageLoads {
+    /** Waits (real time) until nothing young is still coming, `until` at most. */
+    quiet(until: number): Promise<void>;
+    dispose(): void;
+}
+
 export interface GamePageState {
     /** What is installed once for the page: its scripts (the adapters, the counters, the clock's), the origin watch. */
     installed: Set<string>;
@@ -42,6 +49,8 @@ export interface GamePageState {
     sessionClear?: Disposable;
     gameScripts: Disposable[];
     seedScript?: Disposable;
+    /** The current game's loads since its boot (a step's `settle` waits for them). */
+    loads?: PageLoads;
     /** Keys held down now. */
     held: Set<string>;
     /** The mouse button is held down now. */

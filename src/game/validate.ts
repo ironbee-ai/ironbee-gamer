@@ -4,9 +4,11 @@
  * should fail here, naming the field, not three calls into a game.
  */
 
-import { Viewport } from "../devtools/protocol";
+import { ACTIVITY_NAME } from "../device/adb";
+import { ANDROID_APP_SCHEME, androidPackageOf, MAX_TYPED_CHARS, SwipePath, TYPED_TEXT, Viewport } from "../devtools/protocol";
 import { EngineKind } from "../engine/types";
 import {
+    AndroidApp,
     DecideOn,
     GAME_ID_PATTERN,
     GameAction,
@@ -156,7 +158,7 @@ function perception(value: unknown, where: string): GamePerception {
     if (value.maps !== undefined) {
         out.maps = Boolean(value.maps);
     }
-    if ((adapter === Perception.PHASER || adapter === Perception.PIXI || adapter === Perception.COCOS) && value.read !== undefined) {
+    if ((adapter === Perception.PHASER || adapter === Perception.PIXI || adapter === Perception.COCOS || adapter === Perception.THREE) && value.read !== undefined) {
         out.read = str(value.read, `${where}.read`);
         out.format = str(value.format, `${where}.format`);
     }
@@ -192,6 +194,49 @@ function clickOf(value: unknown, where: string): boolean | { x: number; y: numbe
     fail(where, "must be true or { x, y } (fractions of the game's width and height)");
 }
 
+/** A point as fractions of the game's width and height. */
+function pointOf(value: unknown, where: string): { x: number; y: number } {
+    if (!isObject(value)) {
+        fail(where, "must be { x, y } (fractions of the game's width and height)");
+    }
+    return { x: num(value.x, `${where}.x`, 0, 1) as number, y: num(value.y, `${where}.y`, 0, 1) as number };
+}
+
+/** The most fingers a gesture or a hold takes. */
+const MAX_FINGERS: number = 5;
+
+/** A swipe, or several at once (as many fingers): from, to, and its time (10 ms to 2 s, default 150). */
+function swipeOf(value: unknown, where: string): SwipePath | SwipePath[] | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+    const one: (v: unknown, at: string) => SwipePath = (v: unknown, at: string): SwipePath => {
+        if (!isObject(v)) {
+            fail(at, "must be { from: { x, y }, to: { x, y }, ms? }");
+        }
+        const ms: number | undefined = v.ms !== undefined ? (num(v.ms, `${at}.ms`, 10, 2_000) as number) : undefined;
+        return { from: pointOf(v.from, `${at}.from`), to: pointOf(v.to, `${at}.to`), ...(ms !== undefined ? { ms: Math.round(ms) } : {}) };
+    };
+    if (Array.isArray(value)) {
+        if (value.length === 0 || value.length > MAX_FINGERS) {
+            fail(where, `must be 1 to ${MAX_FINGERS} swipes (one a finger)`);
+        }
+        return value.map((v: unknown, i: number): SwipePath => one(v, `${where}[${i}]`));
+    }
+    return one(value, where);
+}
+
+/** A pointer held: true (the centre), a point, or several points (as many fingers on a touch screen). */
+function pointerOf(value: unknown, where: string): GameAction["pointer"] {
+    if (Array.isArray(value)) {
+        if (value.length === 0 || value.length > MAX_FINGERS) {
+            fail(where, `must be 1 to ${MAX_FINGERS} points (one a finger)`);
+        }
+        return value.map((v: unknown, i: number): { x: number; y: number } => pointOf(v, `${where}[${i}]`));
+    }
+    return clickOf(value, where);
+}
+
 function inputStep(value: unknown, where: string): InputStep {
     if (!isObject(value)) {
         fail(where, "must be an object");
@@ -215,6 +260,28 @@ function inputStep(value: unknown, where: string): InputStep {
     if (click) {
         step.click = click;
     }
+    const swipe: InputStep["swipe"] = swipeOf(value.swipe, `${where}.swipe`);
+    if (swipe) {
+        step.swipe = swipe;
+    }
+    if (value.clickOn !== undefined) {
+        if (typeof value.clickOn !== "string" || !value.clickOn.trim()) {
+            fail(`${where}.clickOn`, "must be a CSS selector of the element to click");
+        }
+        step.clickOn = value.clickOn;
+    }
+    if (value.type !== undefined) {
+        if (typeof value.type !== "string" || value.type.length > MAX_TYPED_CHARS || !TYPED_TEXT.test(value.type)) {
+            fail(`${where}.type`, `must be printable ASCII text, ${MAX_TYPED_CHARS} characters at most`);
+        }
+        step.type = value.type;
+    }
+    if (value.typeFrom !== undefined) {
+        if (typeof value.typeFrom !== "string" || !value.typeFrom.trim()) {
+            fail(`${where}.typeFrom`, "must be a page expression giving the text to type");
+        }
+        step.typeFrom = value.typeFrom;
+    }
     const wait: number | undefined = wholeMs(value.waitMs, `${where}.waitMs`, 0, MAX_WAIT_MS, true);
     if (wait !== undefined) {
         step.waitMs = wait;
@@ -226,6 +293,27 @@ function inputStep(value: unknown, where: string): InputStep {
     return step;
 }
 
+/** An APK's name in the game's folder: a plain file name, no path. */
+const APK_NAME: RegExp = /^[\w][\w.-]{0,120}\.apk$/;
+
+function androidAppOf(value: unknown, where: string): AndroidApp {
+    if (value === undefined) {
+        return {};
+    }
+    if (!isObject(value)) {
+        fail(where, "must be an object");
+    }
+    const apk: string | undefined = str(value.apk, `${where}.apk`, true);
+    if (apk !== undefined && !APK_NAME.test(apk)) {
+        fail(`${where}.apk`, "must be an .apk file's name in the game's folder (no path)");
+    }
+    const activity: string | undefined = str(value.activity, `${where}.activity`, true);
+    if (activity !== undefined && !ACTIVITY_NAME.test(activity)) {
+        fail(`${where}.activity`, "must be an activity of the app: .MainActivity, or its full class name com.example.game.MainActivity");
+    }
+    return { ...(apk ? { apk } : {}), ...(activity ? { activity } : {}) };
+}
+
 export function validateGame(value: unknown, where: string = "game.json"): GameDefinition {
     if (!isObject(value)) {
         fail(where, "must be an object");
@@ -235,8 +323,9 @@ export function validateGame(value: unknown, where: string = "game.json"): GameD
         fail(`${where}.id`, "must be lowercase letters, digits and dashes");
     }
     const url: string = str(value.url, `${where}.url`) as string;
-    if (!/^https?:\/\//.test(url)) {
-        fail(`${where}.url`, "must be an http(s) URL");
+    const androidApp: boolean = url.startsWith(ANDROID_APP_SCHEME);
+    if (androidApp ? androidPackageOf(url) === undefined : !/^https?:\/\//.test(url)) {
+        fail(`${where}.url`, androidApp ? "must be android-app://<package> (a package name: com.example.game)" : "must be an http(s) URL, or android-app://<package>");
     }
     if (!isObject(value.score)) {
         fail(`${where}.score`, "must be an object");
@@ -245,6 +334,38 @@ export function validateGame(value: unknown, where: string = "game.json"): GameD
     const expression: string | undefined = str(score.expression, `${where}.score.expression`, true);
     if (!expression && score.fromState !== true) {
         fail(`${where}.score`, "needs an expression, or fromState: true");
+    }
+    const android: AndroidApp | undefined = androidApp ? androidAppOf(value.android, `${where}.android`) : undefined;
+    if (!androidApp && isObject(value.perception) && value.perception.adapter === Perception.UNITY) {
+        fail(`${where}.perception.adapter`, "unity reads an Android game's own objects: the url must be android-app://<package>");
+    }
+    if (score.ocr === true && (!androidApp || !expression)) {
+        fail(`${where}.score.ocr`, "reads an Android game's screen text for its score expression: an android-app:// game with an expression");
+    }
+    if (!androidApp && value.android !== undefined) {
+        fail(`${where}.android`, "is for an Android game (url android-app://<package>)");
+    }
+    if (androidApp) {
+        // What a page has and an app does not: the game is read by its screen and scored from its state.
+
+        const adapter: unknown = isObject(value.perception) ? value.perception.adapter : undefined;
+        if (adapter !== Perception.PIXELS && adapter !== Perception.UNITY) {
+            fail(`${where}.perception.adapter`, "an Android game is read by its screen (pixels), or a Unity game by its own objects (unity)");
+        }
+        for (const field of ["clickTarget", "pageStyle", "animationClock", "viewport"]) {
+            if (value[field] !== undefined) {
+                fail(`${where}.${field}`, "is for a page: an Android game has none");
+            }
+        }
+        for (const [list, name] of [[value.start, "start"], [value.resume, "resume"]] as Array<[unknown, string]>) {
+            (Array.isArray(list) ? list : []).forEach((step: unknown, i: number): void => {
+                for (const field of ["holdFrom", "typeFrom", "clickOn"]) {
+                    if (isObject(step) && step[field] !== undefined) {
+                        fail(`${where}.${name}[${i}].${field}`, "acts on a page: an Android game has none (a tap is a click at a point of the screen)");
+                    }
+                }
+            });
+        }
     }
     if (!isObject(value.budgets)) {
         fail(`${where}.budgets`, "must be an object");
@@ -286,16 +407,20 @@ export function validateGame(value: unknown, where: string = "game.json"): GameD
         name: str(value.name, `${where}.name`) as string,
         ...(value.description !== undefined ? { description: str(value.description, `${where}.description`) } : {}),
         url,
-        goal: str(value.goal, `${where}.goal`) as string,
+        ...(android ? { android } : {}),
+        // Left empty, the trainer writes it before the game's first training.
+        goal: value.goal === undefined || (typeof value.goal === "string" && !value.goal.trim()) ? "" : (str(value.goal, `${where}.goal`) as string),
         perception: perception(value.perception, `${where}.perception`),
         ...(value.viewport !== undefined ? { viewport: viewport(value.viewport, `${where}.viewport`) } : {}),
         ...(value.bootMs !== undefined ? { bootMs: wholeMs(value.bootMs, `${where}.bootMs`, 0, 30_000) } : {}),
         ...(Array.isArray(start) ? { start: start.map((s: unknown, i: number): InputStep => inputStep(s, `${where}.start[${i}]`)) } : {}),
+        ...(value.startFound === true ? { startFound: true } : {}),
         ...(Array.isArray(resume) ? { resume: resume.map((s: unknown, i: number): InputStep => inputStep(s, `${where}.resume[${i}]`)) } : {}),
         score: {
             ...(expression ? { expression } : {}),
             ...(score.fromState === true ? { fromState: true } : {}),
             label: str(score.label, `${where}.score.label`) as string,
+            ...(score.ocr === true ? { ocr: true } : {}),
             ...(score.max !== undefined ? { max: num(score.max, `${where}.score.max`, 0, 1e12) } : {}),
         },
         ...(value.clickTarget !== undefined ? { clickTarget: str(value.clickTarget, `${where}.clickTarget`) } : {}),
@@ -356,6 +481,18 @@ function playConfigs(value: Record<string, unknown>, where: string): { configs?:
     return { ...(configs ? { configs } : {}), ...(preferred ? { preferredConfig: preferred } : {}) };
 }
 
+/** A picture for the engine: Jev takes 280 to 1568 pixels a side. */
+function screenConfig(value: unknown, where: string): { width: number } {
+    if (!isObject(value)) {
+        fail(where, "must be an object");
+    }
+    const width: number = num(value.width, `${where}.width`, 280, 1568) as number;
+    if (!Number.isInteger(width)) {
+        fail(`${where}.width`, "must be a whole number of pixels");
+    }
+    return { width };
+}
+
 function planConfig(value: unknown, where: string): PlanConfig {
     if (!isObject(value)) {
         fail(where, "must be an object");
@@ -385,13 +522,17 @@ function action(value: unknown, where: string): GameAction {
     }
     const keys: string[] | undefined = strings(value.keys, `${where}.keys`);
     const click: GameAction["click"] = clickOf(value.click, `${where}.click`);
-    const pointer: GameAction["pointer"] = clickOf(value.pointer, `${where}.pointer`);
+    const pointer: GameAction["pointer"] = pointerOf(value.pointer, `${where}.pointer`);
+    const swipe: GameAction["swipe"] = swipeOf(value.swipe, `${where}.swipe`);
+    const clickOn: string | undefined = str(value.clickOn, `${where}.clickOn`, true);
     return {
         id,
         description: str(value.description, `${where}.description`) as string,
         ...(keys ? { keys } : {}),
         ...(click ? { click } : {}),
         ...(pointer ? { pointer } : {}),
+        ...(swipe ? { swipe } : {}),
+        ...(clickOn ? { clickOn } : {}),
     };
 }
 
@@ -495,10 +636,12 @@ export function validateProfile(value: unknown, where: string = "profile"): Prof
         tickMs: wholeMs(value.tickMs, `${where}.tickMs`, MIN_TICK_MS, MAX_TICK_MS) as number,
         ...(value.maxHoldMs !== undefined ? { maxHoldMs: num(value.maxHoldMs, `${where}.maxHoldMs`, MIN_TICK_MS, 10_000) } : {}),
         ...(value.askWhen !== undefined ? { askWhen: str(value.askWhen, `${where}.askWhen`) } : {}),
+        ...(value.setbackWhen !== undefined ? { setbackWhen: str(value.setbackWhen, `${where}.setbackWhen`) } : {}),
         ...(value.teacher !== undefined ? { teacher: str(value.teacher, `${where}.teacher`) } : {}),
         ...(value.lagAware === true ? { lagAware: true } : {}),
         ...(value.liveOnly === true ? { liveOnly: true } : {}),
         ...(value.plan !== undefined ? { plan: planConfig(value.plan, `${where}.plan`) } : {}),
+        ...(value.screen !== undefined ? { screen: screenConfig(value.screen, `${where}.screen`) } : {}),
         tests: tests.map((t: unknown, i: number): RegressionTest => validateRegressionTest(t, `${where}.tests[${i}]`)),
         ...(value.results !== undefined ? { results: profileResults(value.results, `${where}.results`) } : {}),
     };

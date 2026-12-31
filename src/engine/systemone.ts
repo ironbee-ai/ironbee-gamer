@@ -111,15 +111,23 @@ export class SystemOneClient {
         }
     }
 
-    async ask(state: unknown, questions: Record<string, Question>): Promise<SystemOneResponse> {
+    /**
+     * `images`: pictures the state names by their refs, sent as the request's assets (base64 PNGs) with the header that
+     * turns images on — TypeSafe calls them "dreamer-ready": the format may change between releases.
+     */
+    async ask(state: unknown, questions: Record<string, Question>, images: Array<{ ref: string; png: Buffer }> = []): Promise<SystemOneResponse> {
         const doFetch: typeof fetch = this.options.fetchImpl ?? pooledFetch;
         const body: string = JSON.stringify({
             ...(this.options.model ? { model: this.options.model } : {}),
             state,
+            ...(images.length
+                ? { assets: Object.fromEntries(images.map((i: { ref: string; png: Buffer }): [string, unknown] => [i.ref, { type: "image", format: "png", data_base64: i.png.toString("base64") }])) }
+                : {}),
             questions,
         });
         const headers: Record<string, string> = {
             "content-type": "application/json",
+            ...(images.length ? { "TypeSafe-Danger-Zone-Images": "true" } : {}),
         };
         if (this.options.apiKey) {
             headers.authorization = `Bearer ${this.options.apiKey}`;

@@ -37,10 +37,11 @@ import { installPhaserAdapter } from "./page/phaser";
 import { installPixelsAdapter } from "./page/pixels";
 import { installPixiAdapter } from "./page/pixi";
 import { installProbe } from "./page/probe";
+import { installThreeAdapter } from "./page/three";
 import { seedRandom } from "./page/seed";
 import { clearSessionStorage } from "./page/storage";
 import { installTimerNudge } from "./page/timers";
-import { GamePageState, GameSessionState, pageState, releaseAll, sessionState } from "./state";
+import { GamePageState, GameSessionState, PageLoads, pageState, releaseAll, sessionState } from "./state";
 import { inputCount } from "./step";
 import { clockMomentPassed, FRAME_MS, pageThrew, runGameTime, takeAnimations } from "./time";
 import type { Browser, CDPSession, Disposable, Frame, Page, Request, Response } from "playwright-core";
@@ -48,6 +49,8 @@ import type { Browser, CDPSession, Disposable, Frame, Page, Request, Response } 
 const DEFAULT_BOOT_MS: number = 2_500;
 const MAX_BOOT_MS: number = 30_000;
 const LOAD_TIMEOUT_MS: number = 45_000;
+/** How often a load event not come yet is looked past (InFlight.othersHang). */
+const LOAD_LOOK_MS: number = 500;
 /** Frozen a moment after boot, as a player would press start. */
 const PAUSE_AFTER_MS: number = 200;
 /** Tries at stopping the clock, the moment widening each time (a loaded machine is slow to land the call). */
@@ -93,6 +96,7 @@ const INSTALLERS: Record<Adapter, () => void> = {
     [Adapter.PHASER]: installPhaserAdapter,
     [Adapter.PIXI]: installPixiAdapter,
     [Adapter.COCOS]: installCocosAdapter,
+    [Adapter.THREE]: installThreeAdapter,
     [Adapter.PIXELS]: installPixelsAdapter,
     [Adapter.PROBE]: installProbe,
 };
@@ -120,12 +124,41 @@ interface PageJobs {
     moves: number;
 }
 
+function _hostOf(url: string): string {
+    try {
+        return new URL(url).host;
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * Loads the page, up to its load event — or, its document there, without it: an ad or a counter of another host that never
+ * answers holds that event for ever, while the game beside it runs. Gone on without it once only such files are open
+ * (InFlight.othersHang), or when LOAD_TIMEOUT_MS is over; a document that does not come in that time fails.
+ */
+async function _load(page: Page, url: string, network: InFlight): Promise<Response | null> {
+    const until: number = Date.now() + LOAD_TIMEOUT_MS;
+    const response: Response | null = await page.goto(url, { waitUntil: "domcontentloaded", timeout: LOAD_TIMEOUT_MS });
+    let loaded: boolean = false;
+    const load: Promise<void> = page
+        .waitForLoadState("load", { timeout: Math.max(1, until - Date.now()) })
+        .catch((): void => undefined)
+        .then((): void => {
+            loaded = true;
+        });
+    while (!loaded && !network.othersHang()) {
+        await Promise.race([load, _sleep(LOAD_LOOK_MS)]);
+    }
+    return response;
+}
+
 /**
  * The page's open requests and its work off its thread while it boots: a boot frame runs only once what it loads has
  * arrived and been decoded, compiled or read (the loader's callbacks then run in the same frame every time), however
  * long that takes.
  */
-class InFlight {
+class InFlight implements PageLoads {
     private readonly open: Map<Request, number> = new Map();
     /** The page's jobs off its thread still running, by id, and when each was first seen: waited for as a request is. */
     private jobs: Map<string, number> = new Map();
@@ -208,6 +241,17 @@ class InFlight {
         do {
             await this.settled();
         } while (this.busy() && Date.now() < until);
+    }
+
+    /** Whether all that is open is another host's than the page's, and nothing has come for LIVE_STALE_REQUEST_MS. */
+    othersHang(): boolean {
+        const now: number = Date.now();
+        const own: string = _hostOf(this.page.url());
+        return (
+            this.open.size > 0 &&
+            now - this.lastData >= LIVE_STALE_REQUEST_MS &&
+            [...this.open].every(([r, at]: [Request, number]): boolean => now - at >= LIVE_STALE_REQUEST_MS && _hostOf(r.url()) !== own)
+        );
     }
 
     private busy(): boolean {
@@ -737,6 +781,8 @@ export class OpenGame implements Tool {
         const page: BrowserToolSessionContext["page"] = context.page;
         const session: GameSessionState = sessionState(context);
         const state: GamePageState = pageState(context);
+        state.loads?.dispose();
+        state.loads = undefined;
         const freeze: boolean = args.freezeClock !== false;
         // A game that moves things with CSS: its animations follow game time, as its timers do.
         const animations: boolean = freeze && args.animationClock === true;
@@ -851,7 +897,7 @@ export class OpenGame implements Tool {
             const network: InFlight = new InFlight(page);
             try {
                 await network.followData(SLOW_LOAD_WAIT_MS);
-                response = await page.goto(args.url, { waitUntil: "load", timeout: LOAD_TIMEOUT_MS });
+                response = await _load(page, args.url, network);
                 await _addStyle(page, args.style);
                 for (let t: number = 0; t < (args.bootMs ?? DEFAULT_BOOT_MS); t += FRAME_MS) {
                     await network.settled();
@@ -886,7 +932,7 @@ export class OpenGame implements Tool {
             const network: InFlight = new InFlight(page, LIVE_STALE_REQUEST_MS);
             try {
                 await network.followData(SLOW_LOAD_WAIT_MS);
-                response = await page.goto(args.url, { waitUntil: "load", timeout: LOAD_TIMEOUT_MS });
+                response = await _load(page, args.url, network);
                 await _addStyle(page, args.style);
                 const until: number = Date.now() + SLOW_LOAD_WAIT_MS;
                 await network.quiet(until);
@@ -896,6 +942,7 @@ export class OpenGame implements Tool {
                 network.dispose();
             }
         }
+        state.loads = new InFlight(page);
         // A new document counts its inputs from zero, under an id of its own.
         const inputs: { doc: string; received: number } | undefined = await inputCount(page);
         state.inputsDoc = inputs?.doc;

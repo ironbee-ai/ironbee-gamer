@@ -1,4 +1,4 @@
-import { checkExtractor, Extractor, isThisRealmPromise, Predicate, ScriptError, Teacher } from "../../../src/play/sandbox";
+import { checkExtractor, Evaluator, Extractor, isThisRealmPromise, Predicate, ScriptError, Teacher } from "../../../src/play/sandbox";
 
 import vm from "vm";
 
@@ -379,5 +379,27 @@ describe("hearing a script's rejection never calls into the script", (): void =>
         expect(isThisRealmPromise(vm.runInNewContext("Promise.resolve()"))).toBe(false);
         expect(isThisRealmPromise({})).toBe(false);
         expect(isThisRealmPromise(null)).toBe(false);
+    });
+});
+
+describe("an Android game's score expression (Evaluator)", (): void => {
+    it("reads the raw input with a memory that lasts its calls, and hands back JSON", (): void => {
+        const score: Evaluator = new Evaluator("(memory.best = Math.max(memory.best || 0, raw.score), { score: memory.best, over: raw.score < memory.best })");
+        expect(score.value({ score: 3 })).toEqual({ score: 3, over: false });
+        expect(score.value({ score: 5 })).toEqual({ score: 5, over: false });
+        expect(score.value({ score: 0 })).toEqual({ score: 5, over: true });
+    });
+
+    it("is handed the screen's text as ocr (null when none was read)", (): void => {
+        const score: Evaluator = new Evaluator("({ score: ocr ? Number(ocr[0].text) : -1 })");
+        expect(score.value({}, [{ text: "42" }])).toEqual({ score: 42 });
+        expect(score.value({})).toEqual({ score: -1 });
+    });
+
+    it("is a script like the others: no code from strings, a time limit, its errors its own", (): void => {
+        expect((): unknown => new Evaluator("eval('1')").value({})).toThrow(ScriptError);
+        expect((): unknown => new Evaluator("(() => { for (;;) {} })()").value({})).toThrow(ScriptError);
+        expect((): unknown => new Evaluator("raw.a.b").value({})).toThrow(/Cannot read properties of undefined/);
+        expect(new Evaluator("undefined").value({})).toBeNull();
     });
 });

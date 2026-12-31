@@ -26,6 +26,7 @@ import { GameDefinition, PlayConfig, Profile } from "../game/types";
 import { Library, ProfileSummary } from "../library/store";
 import { TickEvent } from "../play/player";
 import { profileHash } from "../run/decision-log";
+import { GameLooks, readyGame } from "../train/ready";
 import { layaToTeach } from "../train/train-for";
 import { Decider, TrainHooks, TrainOptions, TrainResult } from "../train/trainer";
 import { CheckGame, checkPlay, CheckReport, CheckSide, LIVE_GAMES_PER_SEED, Verdict } from "./check";
@@ -67,7 +68,7 @@ export interface ImproveEngines {
     release(): Promise<void>;
 }
 
-export interface ImproveDeps {
+export interface ImproveDeps extends GameLooks {
     library: Library;
     openBrowser: () => GameBrowser;
     engines: ImproveEngines;
@@ -281,7 +282,12 @@ export class Improver {
 
     async improve(options: ImproveOptions): Promise<ImproveResult> {
         const library: Library = this.deps.library;
-        const game: GameDefinition = library.game(options.gameId);
+        const game: GameDefinition = await readyGame(library, this.deps, options.gameId, {
+            workDir: options.workDir,
+            ...(options.signal ? { signal: options.signal } : {}),
+            onLog: (line: string): void => options.hooks?.onLog?.(line),
+            onPhase: (detail: string): void => options.hooks?.onPhase?.(detail),
+        });
         if (options.live && options.engine === EngineKind.JEV) {
             throw new Error("Jev is not played with the clock running: a decision takes it ~275 ms");
         }

@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head><title>title fixture</title></head>
+<body style="margin:0">
+<canvas id="c" width="200" height="100" style="position:absolute;left:0;top:120px;background:#000"></canvas>
+<div id="menu" style="position:absolute;left:300px;top:20px">
+    <button id="play" style="width:120px;height:40px">Play</button>
+</div>
+<script>
+    // A game's way in made of page elements, not its canvas: a "Play" button, then a nickname to type and Enter. Its
+    // play begins with the name the page was given; each key a page sees go down is counted.
+    window.screenName = "title";
+    window.nick = "";
+    window.keysDown = 0;
+    addEventListener("keydown", function () { window.keysDown++; }, true);
+    document.getElementById("play").addEventListener("click", function () {
+        window.screenName = "name";
+        document.getElementById("menu").innerHTML = '<input id="nick" style="width:160px;height:24px">';
+        var input = document.getElementById("nick");
+        input.addEventListener("keydown", function (e) {
+            if (e.key === "Enter" && input.value) {
+                window.nick = input.value;
+                window.screenName = "playing";
+            }
+        });
+    });
+    window.state = function () { return { screen: window.screenName, nick: window.nick, keysDown: window.keysDown }; };
+</script>
+</body>
+</html>

@@ -147,7 +147,7 @@ export function parseRange(header: string | undefined, size: number): { start: n
  * cannot be read, is a 404, and one that fails mid-stream ends the response —
  * never the process's error.
  */
-export function serveFile(res: ServerResponse, file: string, type: string): void {
+export function serveFile(res: ServerResponse, file: string, type: string, cache: string = "no-store"): void {
     const size: number = statSync(file).size;
     const stream: ReadStream = createReadStream(file);
     stream.on("error", (): void => {
@@ -159,7 +159,7 @@ export function serveFile(res: ServerResponse, file: string, type: string): void
         res.end(JSON.stringify({ error: "the file cannot be read" }));
     });
     stream.on("open", (): void => {
-        res.writeHead(200, { "content-type": type, "content-length": String(size), "cache-control": "no-store" });
+        res.writeHead(200, { "content-type": type, "content-length": String(size), "cache-control": cache });
         stream.pipe(res);
     });
     res.on("close", (): void => {

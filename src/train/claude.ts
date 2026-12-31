@@ -20,6 +20,12 @@ const MAX_OUTPUT_BYTES: number = 64 * 1024 * 1024;
 export const DEFAULT_TRAINER_TIMEOUT_MS: number = 30 * 60_000;
 
 /**
+ * Silence that means a call's connection died: its stream says something every second or two, thinking too (measured
+ * 2026-12-30: 1.6 s at most in a long thought). Without it a dead one was waited for until the time limit, half an hour.
+ */
+export const TRAINER_SILENCE_MS: number = 4 * 60_000;
+
+/**
  * Environment names the CLI gets as they are: where it runs, who runs it, how it reaches the
  * network, where it finds its own login.
  */
@@ -97,6 +103,8 @@ export interface TrainerModel {
      */
     effort?: string;
     timeoutMs?: number;
+    /** How long its stream may say nothing before the call is given up and asked once more (default TRAINER_SILENCE_MS). */
+    silenceMs?: number;
     /**
      * The app's home: where the model a call was answered by is noted (trainer-cli.ts) — Claude Code's `opus` is an
      * alias for its family's latest model, and only the CLI's own stream says which one that is.
@@ -122,6 +130,25 @@ export class TrainerTimeoutError extends TrainerError {
     ) {
         super(message);
         this.name = "TrainerTimeoutError";
+    }
+}
+
+/** A call whose stream went silent: its connection died, nothing is being answered. */
+export class TrainerSilentError extends TrainerError {
+    constructor(message: string) {
+        super(message);
+        this.name = "TrainerSilentError";
+    }
+}
+
+/**
+ * The model declined to answer: its provider's safety check stopped the reply. The same request asked again was declined
+ * again (seen 2026-12-31), so nobody asks twice: what was being trained stays as it was.
+ */
+export class TrainerRefusedError extends TrainerError {
+    constructor(message: string = "Claude refused this request: its own safety check stopped the answer") {
+        super(message);
+        this.name = "TrainerRefusedError";
     }
 }
 
@@ -197,6 +224,39 @@ export function finalReply(stream: string): string {
         return result.text;
     }
     throw new TrainerError("claude returned no result");
+}
+
+/**
+ * Whether the model declined in this stream: by the events the CLI itself sends (the message's stop reason, its own
+ * notice), never by words in a reply or in a file it read.
+ */
+export function refusedIn(stream: string): boolean {
+    return stream.split("\n").some((line: string): boolean => {
+        if (!line.includes("refusal")) {
+            return false;
+        }
+        try {
+            const event: { type?: unknown; subtype?: unknown; message?: { stop_reason?: unknown }; event?: { delta?: { stop_reason?: unknown } }; stop_reason?: unknown } = JSON.parse(line) as typeof event;
+            return (
+                (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("model_refusal")) ||
+                (event.type === "assistant" && event.message?.stop_reason === "refusal") ||
+                (event.type === "stream_event" && event.event?.delta?.stop_reason === "refusal") ||
+                (event.type === "result" && event.stop_reason === "refusal")
+            );
+        } catch {
+            return false;
+        }
+    });
+}
+
+/** The reply holds the object asked for: one declined part way, or explained in words, does not. */
+function holdsObject(text: string): boolean {
+    try {
+        parseJsonObject(text);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** How far a call cut off at its time limit had got, by its stream: whether any of its answer was written. */
@@ -292,13 +352,29 @@ export function claudeModelFor(command: string, alias: string, timeoutMs: number
     });
 }
 
-/** Asks the CLI once, in `workDir`; returns its final text. `onModel`: told the model the call ran with, when the CLI says. */
-export function askClaude(trainer: TrainerModel, prompt: string, workDir: string, signal?: AbortSignal, onModel?: (model: string) => void): Promise<string> {
+/**
+ * Asks the CLI, in `workDir`; returns its final text. `onModel`: told the model the call ran with, when the CLI says. A
+ * call whose connection died (its stream silent) is asked once more: it had answered nothing.
+ */
+export async function askClaude(trainer: TrainerModel, prompt: string, workDir: string, signal?: AbortSignal, onModel?: (model: string) => void): Promise<string> {
+    try {
+        return await askClaudeOnce(trainer, prompt, workDir, signal, onModel);
+    } catch (err: unknown) {
+        if (!(err instanceof TrainerSilentError) || signal?.aborted) {
+            throw err;
+        }
+        return askClaudeOnce(trainer, prompt, workDir, signal, onModel);
+    }
+}
+
+function askClaudeOnce(trainer: TrainerModel, prompt: string, workDir: string, signal?: AbortSignal, onModel?: (model: string) => void): Promise<string> {
     const command: string | undefined = findOnPath(trainer.command);
     if (!command) {
         return Promise.reject(new TrainerError(`The Claude Code CLI (${trainer.command}) is not installed: training needs it`));
     }
     return new Promise<string>((resolve: (text: string) => void, reject: (err: Error) => void): void => {
+        const silenceMs: number = trainer.silenceMs ?? TRAINER_SILENCE_MS;
+        let silent: boolean = false;
         const child: ReturnType<typeof execFile> = execFile(
             command,
             [
@@ -306,6 +382,8 @@ export function askClaude(trainer: TrainerModel, prompt: string, workDir: string
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                // Every piece as it comes, so that a call at work is told from a dead one.
+                "--include-partial-messages",
                 "--model",
                 trainer.model,
                 ...(trainer.effort ? ["--effort", trainer.effort] : []),
@@ -318,6 +396,7 @@ export function askClaude(trainer: TrainerModel, prompt: string, workDir: string
             ],
             { cwd: workDir, timeout: trainer.timeoutMs ?? DEFAULT_TRAINER_TIMEOUT_MS, maxBuffer: MAX_OUTPUT_BYTES, env: childEnv(), ...(signal ? { signal } : {}) },
             (err: Error | null, stdout: string, stderr: string): void => {
+                clearTimeout(watch);
                 // Said at the call's start: a call that failed later (over its time) ran with it too.
                 const model: string | undefined = onModel ? streamModel(stdout ?? "") : undefined;
                 if (model !== undefined) {
@@ -327,17 +406,43 @@ export function askClaude(trainer: TrainerModel, prompt: string, workDir: string
                         // noting it must not fail the call
                     }
                 }
+                if (err && silent) {
+                    reject(new TrainerSilentError(`claude said nothing for ${Math.round(silenceMs / 1000)} s: its connection was lost`));
+                    return;
+                }
+                // Stopped, or over its time: that is why there is no answer, whatever came before it.
+                const ended: boolean = !err || typeof (err as Error & { code?: unknown }).code === "number";
+                const refused: boolean = ended && refusedIn(stdout ?? "");
+                if (err && refused) {
+                    reject(new TrainerRefusedError());
+                    return;
+                }
                 if (err) {
                     reject(cliFailure("claude", err, stdout, stderr, trainer.timeoutMs ?? DEFAULT_TRAINER_TIMEOUT_MS, cutOffAt(stdout ?? "")));
                     return;
                 }
                 try {
-                    resolve(finalReply(stdout));
+                    const reply: string = finalReply(stdout);
+                    // Another model may have answered in its place: that answer counts.
+                    if (refused && !holdsObject(reply)) {
+                        reject(new TrainerRefusedError());
+                        return;
+                    }
+                    resolve(reply);
                 } catch (e: unknown) {
-                    reject(e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
+                    reject(refused ? new TrainerRefusedError() : e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
                 }
             }
         );
+        const giveUp: () => void = (): void => {
+            silent = true;
+            child.kill("SIGTERM");
+        };
+        let watch: NodeJS.Timeout = setTimeout(giveUp, silenceMs);
+        child.stdout?.on("data", (): void => {
+            clearTimeout(watch);
+            watch = setTimeout(giveUp, silenceMs);
+        });
         child.stdin?.on("error", (): void => undefined);
         child.stdin?.end(prompt);
     });

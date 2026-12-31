@@ -55,7 +55,8 @@ describe("ibgamer train", (): void => {
 
     beforeEach((): void => {
         root = mkdtempSync(path.join(tmpdir(), "ibgamer-cli-"));
-        new Library(path.join(root, "built-in"), path.join(root, "user")).saveGame(fakeGameDefinition());
+        // Its way in is found: a training starts at once (readyGame, tests/unit/train/train-for.test.ts).
+        new Library(path.join(root, "built-in"), path.join(root, "user")).saveGame({ ...fakeGameDefinition(), startFound: true });
         process.env.IBGAMER_LIBRARY_DIR = path.join(root, "user");
         mockDaemon.length = 0;
         mockTrained.length = 0;

@@ -2,7 +2,8 @@ import { DistillOptions, DistillResult } from "../../../src/distill/distiller";
 import { DecisionEngine, EngineHealth, EngineKind } from "../../../src/engine";
 import { Question, SystemOneResponse } from "../../../src/engine/systemone";
 import { CheckReport, Verdict } from "../../../src/improve/check";
-import { ImproveEngines, ImproveOutcome, ImproveResult, Improver, nothingToCheck, playsBetter } from "../../../src/improve/improve";
+import { ImproveDeps, ImproveEngines, ImproveOutcome, ImproveResult, Improver, nothingToCheck, playsBetter } from "../../../src/improve/improve";
+import { FindStartOptions, FoundStart } from "../../../src/reader/start-finder";
 import { Library } from "../../../src/library/store";
 import { profileHash } from "../../../src/run/decision-log";
 import { TrainOptions, TrainResult } from "../../../src/train/trainer";
@@ -84,7 +85,7 @@ describe("Improver", (): void => {
         return dir;
     }
 
-    function improver(browser: () => FakeGame = (): FakeGame => new FakeGame(), port: number = 1): Improver {
+    function improver(browser: () => FakeGame = (): FakeGame => new FakeGame(), port: number = 1, findStart?: ImproveDeps["findStart"], writeGoal?: ImproveDeps["writeGoal"]): Improver {
         const engines: ImproveEngines = {
             engineFor: async (kind: EngineKind, version: number | undefined): Promise<{ engine: DecisionEngine; profileVersion: number }> => {
                 const v: number = version ?? (library.activeVersion("fake-runner") as number);
@@ -125,6 +126,8 @@ describe("Improver", (): void => {
                 }
                 return { checkpoint: checkpoint(9), teacher: "rules v1", profileVersion: options.profileVersion as number } as DistillResult;
             },
+            ...(findStart ? { findStart } : {}),
+            ...(writeGoal ? { writeGoal } : {}),
             distillDefaults: { teacher: "rules" as never, minRows: 100, gameSeconds: 5, parallel: 1, epochs: 1, port },
         });
     }
@@ -132,6 +135,73 @@ describe("Improver", (): void => {
     async function improve(engine: EngineKind, note?: string): Promise<ImproveResult> {
         return improver().improve({ gameId: "fake-runner", engine, live: false, ...(note ? { note } : {}), workDir: path.join(root, "work") });
     }
+
+    describe("the way into the game", (): void => {
+        const found: FoundStart = { start: [{ press: ["Enter"], advanceMs: 1000 }], added: 1, verifiedOn: [1001], screen: "the level" };
+
+        it("is found first for a game the person added, saved with the game, and taken as it is afterwards", async (): Promise<void> => {
+            const asked: FindStartOptions[] = [];
+            const findStart = async (o: FindStartOptions): Promise<FoundStart> => {
+                asked.push(o);
+                return found;
+            };
+            const log: string[] = [];
+            checkpoint(0);
+            await improver(undefined, 1, findStart).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work"), hooks: { onLog: (l: string): void => void log.push(l) } });
+            expect(asked).toHaveLength(1);
+            expect(asked[0].workDir).toBe(path.join(root, "work", "start"));
+            expect(library.game("fake-runner")).toMatchObject({ start: found.start, startFound: true });
+            expect(log.some((l: string): boolean => /the way in: 1 step added to the start, checked on seed 1001 — the versions there are were set up/.test(l))).toBe(true);
+            await improver(undefined, 1, findStart).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work2") });
+            expect(asked).toHaveLength(1);
+        });
+
+        it("is not looked for in a game of the built-in library: its start was set up and measured there", async (): Promise<void> => {
+            const builtIn: string = path.join(root, "built-in", "fake-runner");
+            mkdirSync(builtIn, { recursive: true });
+            writeFileSync(path.join(builtIn, "game.json"), JSON.stringify(fakeGameDefinition()));
+            let asked: number = 0;
+            checkpoint(0);
+            await improver(undefined, 1, async (): Promise<FoundStart> => {
+                asked++;
+                return found;
+            }).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work") });
+            expect(asked).toBe(0);
+        });
+    });
+
+    describe("how the game is played", (): void => {
+        const run = async (writeGoal: ImproveDeps["writeGoal"], log: string[] = []): Promise<void> => {
+            checkpoint(0);
+            await improver(undefined, 1, undefined, writeGoal).improve({ gameId: "fake-runner", engine: EngineKind.LAYA, live: false, workDir: path.join(root, "work"), hooks: { onLog: (l: string): void => void log.push(l) } });
+        };
+
+        it("is written and saved for a game added without it", async (): Promise<void> => {
+            library.saveGame({ ...fakeGameDefinition(), goal: "" });
+            const log: string[] = [];
+            await run(async (): Promise<string> => "Space jumps.", log);
+            expect(library.game("fake-runner").goal).toBe("Space jumps.");
+            expect(log).toContain("how it is played: Space jumps.");
+        });
+
+        it("is left as the person wrote it", async (): Promise<void> => {
+            const written: string = library.game("fake-runner").goal;
+            let asked: number = 0;
+            await run(async (): Promise<string> => `${++asked}`);
+            expect(asked).toBe(0);
+            expect(library.game("fake-runner").goal).toBe(written);
+        });
+
+        it("not found, is said, and the training goes on", async (): Promise<void> => {
+            library.saveGame({ ...fakeGameDefinition(), goal: "" });
+            const log: string[] = [];
+            await run(async (): Promise<string> => {
+                throw new Error("no answer");
+            }, log);
+            expect(library.game("fake-runner").goal).toBe("");
+            expect(log.join("\n")).toMatch(/not known yet \(no answer\)/);
+        });
+    });
 
     it("teaches Laya more where it plays worse than its rules, and keeps the lesson that plays better", async (): Promise<void> => {
         checkpoint(0);

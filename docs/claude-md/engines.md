@@ -7,6 +7,9 @@ the clock is frozen while it waits; a body that stays no answer is an `InvalidAn
 naming no offered action is: the player keeps the decision in force). `validateChoice` accepts only an
 offered option with sane probabilities.
 
+`seesImages` (Jev): it takes pictures with a state — a profile with `screen` shows it the screen (docs/claude-md/android.md,
+"The engine shown the screen"); `SystemOneClient.ask`'s `images` go as the request's assets.
+
 `keepWarm` (Laya only; the player starts it for real-time play, before the page opens, and stops it when
 the play ends): a local model idles down within a second — its answer after 0.2 s idle took ~40–65 ms, after
 2–5 s ~70–130 ms (the forward pass itself: the server's `inference_ms`), against ~28 ms back to back — so

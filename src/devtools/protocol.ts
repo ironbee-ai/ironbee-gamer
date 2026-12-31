@@ -14,6 +14,8 @@ export enum Adapter {
     PIXI = "pixi",
     /** Dumps a Cocos (Creator 2.x / 3.x, cocos2d-js) game's running scene. */
     COCOS = "cocos",
+    /** Dumps a Three.js game's main scene (the objects nearest its camera, where each shows) and the page's text over it. */
+    THREE = "three",
     /** The largest canvas as a small colour grid: any game a canvas shows, WebGL included. */
     PIXELS = "pixels",
     /** Notes which rendering tech and engine a page uses (adding a game). */
@@ -35,6 +37,10 @@ export enum GameTool {
     SPRITE_CROPS = "game_sprite-crops",
 }
 
+/** Text a step may type: printable ASCII (each character a key the page sees go down and up), at most this long. */
+export const MAX_TYPED_CHARS: number = 40;
+export const TYPED_TEXT: RegExp = /^[\x20-\x7e]+$/;
+
 /** The page-side namespace every adapter lives under. */
 export const PAGE_NAMESPACE: string = "__ibgamer";
 
@@ -49,6 +55,8 @@ export function adapterReadExpression(adapter: Adapter, options: { maps?: boolea
             return `window.${PAGE_NAMESPACE}.pixi.dump()`;
         case Adapter.COCOS:
             return `window.${PAGE_NAMESPACE}.cocos.dump()`;
+        case Adapter.THREE:
+            return `window.${PAGE_NAMESPACE}.three.dump()`;
         case Adapter.PIXELS: {
             const grid: PixelGrid = options.grid ?? { width: DEFAULT_PIXEL_GRID_WIDTH };
             return `window.${PAGE_NAMESPACE}.pixels.grab(${Math.round(grid.width)}${grid.height !== undefined ? `, ${Math.round(grid.height)}` : ""})`;
@@ -63,9 +71,43 @@ export interface Viewport {
     height: number;
 }
 
+/**
+ * An Android game's address: `android-app://<package>` (Android's own URI scheme for an app). Such a game is played
+ * on an emulator this process drives (src/device/), not in the DevTools browser.
+ */
+export const ANDROID_APP_SCHEME: string = "android-app:";
+
+/** The package an `android-app://<package>` address names; undefined for any other address. */
+export function androidPackageOf(url: string): string | undefined {
+    const m: RegExpExecArray | null = /^android-app:\/\/([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)\/?$/.exec(url);
+    return m ? m[1] : undefined;
+}
+
+/** What opening an Android game needs beside its address. */
+export interface AndroidOpen {
+    /** The library game it is: its folder holds the APK. */
+    game: string;
+    /** The APK (a file in the game's folder) installed when the device does not have the app. */
+    apk?: string;
+    /** The activity started (`.MainActivity`, or its full class name); default: the app's launcher activity. */
+    activity?: string;
+    /** The colour grid the screen is read as (pixel perception's). */
+    grid?: PixelGrid;
+    /** Read through the game's own objects instead (a Unity IL2CPP game: src/device/agents/unity.js). */
+    reader?: "unity";
+    /** The screen's text read too, every half second of game time, for the score expression (its `ocr`). */
+    ocr?: boolean;
+    /**
+     * Finding the way in: each reading is what the screen offers instead — its text and the views a tap can aim at (where
+     * each is, as fractions of the screen), from Android's own view tree.
+     */
+    look?: boolean;
+}
+
 export interface OpenRequest {
-    /** The game page: http: or https: only. */
+    /** The game page: http: or https: only — or an Android game, `android-app://<package>` (with `android`). */
     url: string;
+    android?: AndroidOpen;
     /** Generic adapters installed before the page's own scripts. */
     adapters: Adapter[];
     /** A library game's own page scripts, installed before the page's. */
@@ -107,6 +149,16 @@ export interface ClickPoint {
     y: number;
 }
 
+/** A finger (or the mouse) drawn from one point to another over `ms` (default 150): a swipe, a drag. */
+export interface SwipePath {
+    from: ClickPoint;
+    to: ClickPoint;
+    ms?: number;
+}
+
+/** The pointer held: one finger at the centre or a point, or several fingers (a device's touch screen) at their points. */
+export type PointerHold = boolean | ClickPoint | ClickPoint[];
+
 export interface StepRequest {
     /** Keys held from now on; held keys not listed are released. Omitted: unchanged. */
     hold?: string[];
@@ -118,16 +170,58 @@ export interface StepRequest {
      * what the page shows. Held, not pressed: a game that looks at its keys on its own tick sees them.
      */
     holdFrom?: string;
+    /**
+     * A page expression giving text typed after `type`, as `type` types it (printable ASCII, at most as long; a value that
+     * is not such text, or one that throws, types nothing): a start the seed decides (`window.__ibgamer.seed`).
+     */
+    typeFrom?: string;
     /** Clicks the click target once: its centre, or a point given as fractions of its width and height. */
     click?: boolean | ClickPoint;
-    /** The pointer (mouse button) held down from now on, at the centre or a point; false lets it go. Omitted: unchanged. */
-    pointer?: boolean | ClickPoint;
+    /**
+     * Clicks the centre of the first element this CSS selector finds: a menu's button that is a page element and not on the
+     * game's canvas — "Play", "New game", a name field to type into. Before `type` and `press`.
+     */
+    clickOn?: string;
+    /** With `clickOn`: an element that is not shown is no error, nothing is clicked (an action in play, not a step of the way in). */
+    ifShown?: boolean;
+    /**
+     * Text typed into what has the focus, a key at a time — after `clickOn`, before `press`: a step clicks a name field, types
+     * the name and presses Enter. Printable ASCII.
+     */
+    type?: string;
+    /**
+     * The pointer (mouse button) held down from now on, at the centre or a point; false lets it go. Omitted: unchanged.
+     * Several points: as many fingers held (an Android game; a page's mouse holds the first).
+     */
+    pointer?: PointerHold;
+    /**
+     * A swipe now, after the click: a finger from one point to another over its time (game time, the clock held); several:
+     * as many fingers at once (a pinch). A page's mouse draws the first. Its time runs within the step's.
+     */
+    swipe?: SwipePath | SwipePath[];
     /** Game time to run after the input (whole ms). */
     advanceMs?: number;
     /** Real time to wait after the input, before `advanceMs`, the clock still frozen (whole ms): what runs in real time (a CSS animation) ends at the same game time. */
     waitMs?: number;
+    /**
+     * After the input and the game time, waits (real time, a few seconds at most) for what the page is still loading: game time
+     * runs faster than the network, so a picture taken at once may lack what a player would see long since.
+     */
+    settle?: boolean;
     /** Reads the raw input and the score after (default true). */
     observe?: boolean;
+    /** An Android game: its screen's text read now (StepResult.ocr), whatever the score asks for. */
+    ocr?: boolean;
+}
+
+/** A line of text on a screen and where it is (fractions of the screen from its top left). */
+export interface ScreenLine {
+    text: string;
+    confidence: number;
+    x: number;
+    y: number;
+    w: number;
+    h: number;
 }
 
 /** What the game's own state says, for measuring: `over` and `score`, and whatever else it reports. */
@@ -141,6 +235,8 @@ export interface ScoreReading {
 
 export interface StepResult {
     raw?: unknown;
+    /** An Android game's screen text, when it was read on this step. */
+    ocr?: ScreenLine[];
     score?: ScoreReading;
     /** The page's clock after the step (ms since its epoch; frozen time runs only by steps). */
     clockMs?: number;

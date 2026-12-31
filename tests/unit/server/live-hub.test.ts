@@ -37,6 +37,22 @@ describe("LiveHub", (): void => {
         expect(fresh.sent).toEqual([]);
     });
 
+    it("sends a frame this process made (an Android game's screen) as a publisher's, its header naming a PNG", (): void => {
+        const hub: LiveHub = new LiveHub();
+        const viewer: FakeSocket = new FakeSocket();
+        hub.addViewer(viewer as unknown as WebSocket);
+        const png: Buffer = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+        hub.publish(png, { width: 360, height: 640 });
+        const frame: Buffer = viewer.sent[0] as Buffer;
+        expect(frame[0]).toBe(0x01);
+        const length: number = frame.readUInt32BE(1);
+        expect(JSON.parse(frame.subarray(5, 5 + length).toString())).toMatchObject({ seq: 1, viewportWidth: 360, viewportHeight: 640, format: "png" });
+        expect(frame.subarray(5 + length)).toEqual(png);
+        const late: FakeSocket = new FakeSocket();
+        hub.addViewer(late as unknown as WebSocket);
+        expect(late.sent[0]).toEqual(frame);
+    });
+
     it("never relays a viewer's input: the engine plays", (): void => {
         const hub: LiveHub = new LiveHub();
         const producer: FakeSocket = new FakeSocket();

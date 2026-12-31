@@ -13,13 +13,20 @@
  */
 
 import { GamerConfig } from "../config/config";
+import { readTestSettings, writeTestSettings } from "../config/settings";
 import { DevtoolsClient, GameBrowser } from "../devtools/client";
+import { AndroidGame, LiveFrame } from "../device/android-game";
+import { DeviceHost } from "../device/host";
+import { GameRouter } from "../device/router";
+import { ApkInfo, readApk, runsOn } from "../device/apk";
+import { hostAbi } from "../device/avd";
+import { requireSdk } from "../device/sdk";
 import { DaemonHandle, ensureDaemon, freePort, isDaemonHealthy } from "../devtools/daemon";
 import { Adapter, ProbeResult } from "../devtools/protocol";
 import { createEngine, DecisionEngine, EngineHealth, EngineKind } from "../engine";
 import { describeConfig, LIVE_LATENCY, liveReadiness, LiveReadiness, offeredConfig, playConfigs } from "../game/configs";
 import { GameDefinition, Perception, PlayConfig, Profile } from "../game/types";
-import { InvalidDefinitionError, MAX_EPISODES } from "../game/validate";
+import { InvalidDefinitionError, MAX_EPISODES, validateGame } from "../game/validate";
 import { fetchIndex, hfSource, resolveUrl } from "../hf-library/client";
 import { localState, PullConflictError, PullPhase, PullProgress, pullGame } from "../hf-library/pull";
 import { HfGame, HfIndex, HfSource } from "../hf-library/types";
@@ -49,19 +56,24 @@ import {
 } from "../train/trainer-cli";
 import { checkLayaPython, LayaCheckpoint, layaPortHeldByOther, LayaPortHeldError, layaPortLockFile, refuseHeldLayaPort } from "../distill/laya-runtime";
 import { checkpointFor, checkpointProfileVersion, currentCheckpoints, LayaServers, LayaSetup } from "../distill/laya-play";
+import { EdgeTester } from "../edge/edge-tester";
+import { MAX_CASE_SECONDS, MAX_CASES } from "../edge/prompts";
+import { reportWithoutLow } from "../edge/report";
+import { EdgeReport } from "../edge/types";
 import { PageReaderWriter, PROBE_BOOT_MS, ReaderProposal } from "../reader/page-reader";
 import { DecisionLog } from "../run/decision-log";
-import { playGame } from "../run/play";
-import { ImproveTracker, LayaTrainingTracker, ProgressTracker } from "../run/progress";
+import { customScriptOf, playGame } from "../run/play";
+import { ImproveTracker, LayaTrainingTracker, ProgressStage, ProgressTracker, RunProgress, StageState } from "../run/progress";
 import { CheckSummary, RunKind, RunRecord, RunStatus, RunStore, summarizeEpisode } from "../run/runs";
 import { MAX_USER_NOTE_CHARS } from "../train/prompts";
+import { gameLooks } from "../train/ready";
 import { layaToTeach, trainFor, TrainForResult } from "../train/train-for";
 import { Decider, Trainer, TrainOptions, TrainResult } from "../train/trainer";
 import { bindHost, hostAllowed, originAllowed, reachableHost, requestPath, serveFile, serveVideo } from "./http-guards";
 import { LiveHub } from "./live-hub";
 
 import { randomUUID } from "crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync } from "fs";
+import { constants, copyFileSync, createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, WriteStream } from "fs";
 import { createServer as createHttpServer, IncomingMessage, Server, ServerResponse } from "http";
 import { basename, extname, join } from "path";
 import { Duplex } from "stream";
@@ -69,14 +81,22 @@ import { WebSocket, WebSocketServer } from "ws";
 
 const UI_DIR: string = join(__dirname, "ui");
 const MAX_BODY_BYTES: number = 64 * 1024;
+/** An Android game's APK the wizard uploads, at most. */
+const MAX_APK_BYTES: number = 1024 * 1024 * 1024;
 const KEPT_RUNS: number = 50;
 const STATIC_TYPES: Record<string, string> = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".woff2": "font/woff2",
 };
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg" };
+const FILM_TYPES: string[] = [".mp4", ".webm"];
+/** A game's picture for its card and for the top of the page, the first there is: made for it, else its end screen. */
+const COVERS: string[] = ["cover.jpg", "thumbnail.png", "samples/screenshot.png"];
+const WIDE_COVERS: string[] = ["wide.jpg", ...COVERS];
 /** The live view's frame rate: a game moves every frame. */
 const LIVE_VIEW_MAX_FPS: number = 25;
 /** Why a run or a reader that would start something after close() began fails. */
@@ -106,6 +126,31 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
     return text ? JSON.parse(text) : {};
 }
 
+/** A step's words without its numbers: one that only counts on ("12/40 states", then "13/40") is the same step. */
+function stepWords(text: string): string {
+    return text.replace(/[\d.,]+/g, "#");
+}
+
+/** A run goes on to its next step: kept with the run, with when it began, and told to the pages. */
+function enterPhase(hub: LiveHub, record: RunRecord, phase: string, more: { episode?: number } = {}): void {
+    if (record.phaseAt === undefined || stepWords(phase) !== stepWords(record.phase)) {
+        record.phaseAt = Date.now();
+    }
+    record.phase = phase;
+    hub.broadcast({ type: "phase", id: record.id, phase, phaseAt: record.phaseAt, ...more });
+}
+
+/** How far a run has got: kept and told in the same way, with when the step its current stage is at began. */
+function enterProgress(hub: LiveHub, record: RunRecord, progress: RunProgress): void {
+    const step: (of: RunProgress | undefined) => string | undefined = (of: RunProgress | undefined): string | undefined => {
+        const index: number = of?.stages.findIndex((s: ProgressStage): boolean => s.state === StageState.CURRENT) ?? -1;
+        return of && index >= 0 ? `${index}: ${stepWords(of.stages[index].detail ?? "")}` : undefined;
+    };
+    const same: boolean = record.progress?.stepAt !== undefined && step(progress) === step(record.progress);
+    record.progress = { ...progress, stepAt: same ? record.progress?.stepAt : Date.now() };
+    hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+}
+
 function intIn(value: unknown, name: string, min: number, max: number, fallback: number): number {
     if (value === undefined || value === null || value === "") {
         return fallback;
@@ -115,6 +160,16 @@ function intIn(value: unknown, name: string, min: number, max: number, fallback:
         throw new Error(`${name} must be a whole number in [${min}, ${max}]`);
     }
     return n;
+}
+
+/** The game tested: this many edge cases at most (none: as many as the trainer finds), each at most this long. */
+export interface TestRequest {
+    gameId: string;
+    version?: number;
+    cases?: number;
+    gameSeconds: number;
+    seed?: number;
+    note?: string;
 }
 
 export interface PlayRequest {
@@ -256,6 +311,15 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
     const ownOrigin: (origin: string | undefined, hostHeader: string | undefined) => boolean = (origin: string | undefined, hostHeader: string | undefined): boolean =>
         originAllowed(origin, hostHeader, host, port);
     const library: Library = new Library(defaultBuiltInDir(), config.libraryDir);
+    // The emulators Android games are played on (src/device/): booted on a first Android game, shut down with the UI.
+    let devices: DeviceHost | undefined;
+    const gameBrowser: (baseUrl: string) => GameBrowser = (baseUrl: string): GameBrowser =>
+        new GameRouter(new DevtoolsClient({ baseUrl }), (): GameBrowser => {
+            devices ??= new DeviceHost();
+            return new AndroidGame(devices, (gameId: string, apk: string): string | undefined => library.file(gameId, apk), {
+                onFrame: (frame: LiveFrame): void => hub.publish(frame.png, frame),
+            });
+        });
     // The Hugging Face library (src/hf-library): its index, read again a minute on (or when asked); the pulls going on
     // and how each ended, by game; the games' pictures, read once.
     const hfFrom: HfSource = hfSource(process.env);
@@ -452,9 +516,13 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         }
     };
 
+    /** A run as the pages get it: of a test made with them, no fault of low severity while they are turned off. */
+    const shown: (record: RunRecord) => RunRecord = (record: RunRecord): RunRecord =>
+        record.edge && !readTestSettings(config.home).lowFaults ? { ...record, edge: reportWithoutLow(record.edge) } : record;
+
     const publish: (record: RunRecord) => void = (record: RunRecord): void => {
         saveRecord(record);
-        hub.broadcast({ type: "run", run: record });
+        hub.broadcast({ type: "run", run: shown(record) });
     };
 
     /** A run starts: its folder is made first, and it is the run in progress last — a start that fails leaves none behind. */
@@ -561,13 +629,12 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         };
         const { abort, dir }: { abort: AbortController; dir: string } = begin(record);
         void (async (): Promise<void> => {
-            let browser: DevtoolsClient | undefined;
+            let browser: GameBrowser | undefined;
             try {
                 const handle: DaemonHandle = await starting(
                     (async (): Promise<DaemonHandle> => {
                         if (laya) {
-                            record.phase = "starting the local Laya server";
-                            hub.broadcast({ type: "phase", id: record.id, phase: record.phase });
+                            enterPhase(hub, record, "starting the local Laya server");
                             // The checkpoint of the version asked for (a config pins one), else the active version's.
                             const setup: LayaSetup = await (await layaServers()).engineFor(game.id, request.version);
                             engine = setup.engine;
@@ -578,12 +645,11 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                             publish(record);
                         }
                         // The first run of a session starts the DevTools daemon and its browser: a few seconds the screen shows.
-                        record.phase = "starting the browser";
-                        hub.broadcast({ type: "phase", id: record.id, phase: record.phase });
+                        enterPhase(hub, record, "starting the browser");
                         return ensureRunDaemon();
                     })()
                 );
-                browser = new DevtoolsClient({ baseUrl: handle.baseUrl });
+                browser = gameBrowser(handle.baseUrl);
                 // Every decision of a hosted engine is a distillation row for a local one.
                 const log: DecisionLog | undefined = request.engine === EngineKind.JEV ? new DecisionLog(library, game.id, profile as Profile, engine.label) : undefined;
                 const result: PlayResult = await playGame(browser, engine, library, {
@@ -599,12 +665,10 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     signal: abort.signal,
                     hooks: {
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                         },
                         onEpisodeStart: (episode: number, seed: number | undefined): void => {
-                            record.phase = `playing episode ${episode}/${request.episodes}${seed !== undefined ? ` (seed ${seed})` : ""}`;
-                            hub.broadcast({ type: "phase", id: record.id, phase: record.phase, episode });
+                            enterPhase(hub, record, `playing episode ${episode}/${request.episodes}${seed !== undefined ? ` (seed ${seed})` : ""}`, { episode });
                         },
                         onTick: onTick(record),
                         ...(log ? { onDecision: (d: DecisionRecord): void => log.append(d) } : {}),
@@ -673,14 +737,13 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         };
         const { abort, dir }: { abort: AbortController; dir: string } = begin(record);
         void (async (): Promise<void> => {
-            const browsers: DevtoolsClient[] = [];
+            const browsers: GameBrowser[] = [];
             const setup: boolean = !library.profile(game.id);
             // A training for Laya follows two parts — the rules' training, Laya's lesson —, the others a training's stages.
             const laya: LayaTrainingTracker | undefined = forLaya ? new LayaTrainingTracker({ iterations: request.iterations, setup, alone: alone !== undefined }) : undefined;
             const plain: ProgressTracker | undefined = forLaya ? undefined : new ProgressTracker(RunKind.TRAIN, { iterations: request.iterations, setup });
             const progressed: () => void = (): void => {
-                record.progress = (laya ?? (plain as ProgressTracker)).progress;
-                hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                enterProgress(hub, record, (laya ?? (plain as ProgressTracker)).progress);
             };
             progressed();
             const log: (line: string) => void = (line: string): void => {
@@ -689,20 +752,20 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 saveRecord(record);
             };
             const phase: (detail: string) => void = (detail: string): void => {
-                record.phase = detail;
-                hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                enterPhase(hub, record, detail);
             };
             log(`— nothing to check yet (${nothingYet}): a training`);
             try {
                 const handle: DaemonHandle = await starting(ensureRunDaemon());
                 const openBrowser: () => GameBrowser = (): GameBrowser => {
-                    const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: handle.baseUrl });
+                    const browser: GameBrowser = gameBrowser(handle.baseUrl);
                     browsers.push(browser);
                     return browser;
                 };
                 const result: TrainForResult = await trainFor(
                     {
                         library,
+                        ...gameLooks({ openBrowser, ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal) }),
                         train: (o: TrainOptions): Promise<TrainResult> => new Trainer({ library, engine, openBrowser, trainer: config.trainer }).train(o),
                         distill: (o: DistillOptions): Promise<DistillResult> =>
                             new Distiller({
@@ -821,7 +884,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     finish(record, err);
                 }
             } finally {
-                await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+                await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
                 hub.broadcast({ type: "library" });
             }
         })().catch(escaped(record));
@@ -851,7 +914,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         };
         const { abort, dir }: { abort: AbortController; dir: string } = begin(record);
         void (async (): Promise<void> => {
-            const browsers: DevtoolsClient[] = [];
+            const browsers: GameBrowser[] = [];
             /** Whether the distiller runs: a stop ends it with an error, and from then on a stop is what ended the run. */
             let distilling: boolean = false;
             try {
@@ -870,8 +933,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 );
                 const tracker: ProgressTracker = new ProgressTracker(RunKind.DISTILL, { rounds: request.rounds });
                 const progressed: () => void = (): void => {
-                    record.progress = tracker.progress;
-                    hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                    enterProgress(hub, record, tracker.progress);
                 };
                 progressed();
                 const say: (line: string) => void = (line: string): void => {
@@ -887,7 +949,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> =>
                         askTrainer(config.trainer, prompt, work, signal),
                     openBrowser: (): GameBrowser => {
-                        const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: handle.baseUrl });
+                        const browser: GameBrowser = gameBrowser(handle.baseUrl);
                         browsers.push(browser);
                         return browser;
                     },
@@ -910,8 +972,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     hooks: {
                         onLog: say,
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                             tracker.onPhase(detail);
                             progressed();
                         },
@@ -936,7 +997,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     finish(record, err);
                 }
             } finally {
-                await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+                await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
                 hub.broadcast({ type: "library" });
             }
         })().catch(escaped(record));
@@ -974,12 +1035,11 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         };
         const { abort, dir }: { abort: AbortController; dir: string } = begin(record);
         void (async (): Promise<void> => {
-            const browsers: DevtoolsClient[] = [];
+            const browsers: GameBrowser[] = [];
             // What the run is doing, how much of it is done and how long the stage may take: its checks' games, the fix's stages.
             const tracker: ImproveTracker = new ImproveTracker();
             const progressed: () => void = (): void => {
-                record.progress = tracker.progress;
-                hub.broadcast({ type: "progress", id: record.id, progress: record.progress });
+                enterProgress(hub, record, tracker.progress);
             };
             progressed();
             const say: (line: string) => void = (line: string): void => {
@@ -1007,7 +1067,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             try {
                 const handle: DaemonHandle = await starting(ensureRunDaemon());
                 const openBrowser: () => GameBrowser = (): GameBrowser => {
-                    const browser: DevtoolsClient = new DevtoolsClient({ baseUrl: handle.baseUrl });
+                    const browser: GameBrowser = gameBrowser(handle.baseUrl);
                     browsers.push(browser);
                     return browser;
                 };
@@ -1038,6 +1098,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                             openBrowser,
                             python: config.layaRuntime.python,
                         }).distill(o),
+                    ...gameLooks({ openBrowser, ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal) }),
                     distillDefaults: { teacher: TeacherKind.RULES, minRows: 12_000, gameSeconds, parallel: 2, epochs: 1, port: config.layaRuntime.port },
                 }).improve({
                     gameId: game.id,
@@ -1051,8 +1112,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     hooks: {
                         onLog: say,
                         onPhase: (detail: string): void => {
-                            record.phase = detail;
-                            hub.broadcast({ type: "phase", id: record.id, phase: detail });
+                            enterPhase(hub, record, detail);
                             tracker.onPhase(detail);
                             progressed();
                             saveRecord(record);
@@ -1121,8 +1181,73 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     finish(record, err);
                 }
             } finally {
-                await Promise.all(browsers.map((b: DevtoolsClient): Promise<void> => b.close()));
+                await Promise.all(browsers.map((b: GameBrowser): Promise<void> => b.close()));
                 hub.broadcast({ type: "library" });
+            }
+        })().catch(escaped(record));
+        return record;
+    };
+
+    /** The game's tester: its edge cases worked out by the trainer, tried in the game, judged from their pictures (src/edge/). */
+    const startTest: (request: TestRequest) => RunRecord = (request: TestRequest): RunRecord => {
+        const game: GameDefinition = library.game(request.gameId);
+        const profile: Profile | undefined = library.profile(game.id, request.version);
+        const record: RunRecord = {
+            id: `${Date.now()}-${randomUUID().slice(0, 8)}`,
+            kind: RunKind.TEST,
+            gameId: game.id,
+            gameName: game.name,
+            ...(profile ? { version: profile.version } : {}),
+            engine: profile?.teacher ? "the tester, the rules playing between" : "the tester",
+            status: RunStatus.RUNNING,
+            phase: "starting",
+            startedAt: Date.now(),
+            settings: { episodes: request.cases ?? 0, gameSeconds: request.gameSeconds, ...(request.seed !== undefined ? { seeds: [request.seed] } : {}), ...(request.note ? { note: request.note } : {}) },
+            episodes: [],
+            log: [],
+        };
+        const { abort, dir }: { abort: AbortController; dir: string } = begin(record);
+        void (async (): Promise<void> => {
+            try {
+                const handle: DaemonHandle = await starting(ensureRunDaemon());
+                const customScript: string | undefined = customScriptOf(library, { game });
+                const report: EdgeReport = await new EdgeTester({
+                    openBrowser: (): GameBrowser => gameBrowser(handle.baseUrl),
+                    ask: (prompt: string, work: string, signal?: AbortSignal): Promise<string> => askTrainer(config.trainer, prompt, work, signal),
+                }).test({
+                    game,
+                    ...(profile ? { profile } : {}),
+                    ...(customScript ? { customScript } : {}),
+                    workDir: dir,
+                    ...(request.cases !== undefined ? { cases: request.cases } : {}),
+                    maxSeconds: request.gameSeconds,
+                    low: readTestSettings(config.home).lowFaults,
+                    ...(request.seed !== undefined ? { seed: request.seed } : {}),
+                    ...(request.note ? { note: request.note } : {}),
+                    signal: abort.signal,
+                    onPhase: (detail: string): void => {
+                        enterPhase(hub, record, detail);
+                    },
+                    onLog: (line: string): void => {
+                        record.log?.push(line);
+                        hub.broadcast({ type: "log", id: record.id, line });
+                        saveRecord(record);
+                    },
+                    onProgress: (progress: RunProgress): void => {
+                        enterProgress(hub, record, progress);
+                    },
+                    onTick: onTick(record),
+                    onReport: (edge: EdgeReport): void => {
+                        record.edge = edge;
+                        publish(record);
+                    },
+                });
+                record.edge = report;
+                record.status = report.stopped ? RunStatus.STOPPED : RunStatus.DONE;
+                record.phase = report.stopped ? "stopped" : "done";
+                finish(record);
+            } catch (err: unknown) {
+                finish(record, err);
             }
         })().catch(escaped(record));
         return record;
@@ -1171,6 +1296,27 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             // it, as a play's, before a run begins (the distiller refuses it too, should one take the port meanwhile).
             refuseHeldLayaPort(layaPortLockFile(library, config.layaRuntime.port), config.layaRuntime.port);
             return (): RunRecord => startDistill(request);
+        }
+        if (body.kind === RunKind.TEST) {
+            const game: GameDefinition = library.game(String(body.gameId ?? ""));
+            const version: number | undefined = versionOf(body.version);
+            const request: TestRequest = {
+                gameId: game.id,
+                ...(body.cases !== undefined && body.cases !== null && body.cases !== "" ? { cases: intIn(body.cases, "cases", 1, MAX_CASES, MAX_CASES) } : {}),
+                gameSeconds: intIn(body.gameSeconds, "gameSeconds", 1, MAX_CASE_SECONDS, Math.min(MAX_CASE_SECONDS, game.budgets.gameSeconds)),
+                ...(body.seed !== undefined && body.seed !== null && body.seed !== "" ? { seed: intIn(body.seed, "seed", 0, 2_147_483_646, 0) } : {}),
+                ...(version !== undefined ? { version } : {}),
+                ...noteOf(body.note),
+            };
+            if (version !== undefined && !library.profile(game.id, version)) {
+                throw new Error(`${game.name} has no profile v${version}`);
+            }
+            // The trainer works the cases out and judges them: without its CLI there is no test.
+            const trainer: EngineHealth = trainerHealth(config.trainer);
+            if (!trainer.ok) {
+                throw new Error(`The trainer is not ready: ${trainer.detail}`);
+            }
+            return (): RunRecord => startTest(request);
         }
         if (body.kind === RunKind.TRAIN) {
             const engine: unknown = body.engine ?? config.engine.kind;
@@ -1262,7 +1408,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
 
     /**
      * The trainer and what it can be: each coding-agent CLI with whether it is installed, what it reads of the machine and
-     * the models it offers — one choice for the whole app (the Trainer pill's dialog), not a game's.
+     * the models it offers — one choice for the whole app (the Settings page), not a game's.
      */
     /** The executable of a provider's CLI: the trainer's own when it is that provider's. */
     const commandOf: (provider: TrainerProvider) => string = (provider: TrainerProvider): string =>
@@ -1347,7 +1493,17 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 sendJson(res, 200, await status());
             } else if (req.method === "GET" && path === "/api/games") {
                 // A card's Laya mark by the checkpoints a play can take: the library counts any checkpoint on disk.
-                const games: GameSummary[] = library.list().map((g: GameSummary): GameSummary => ({ ...g, hasLaya: currentCheckpoints(library, g.id).length > 0 }));
+                const games: Array<GameSummary & { first?: number; best?: number; wide: boolean }> = library.list().map((g: GameSummary): GameSummary & { first?: number; best?: number; wide: boolean } => {
+                    // What training brought: the first version's mean and the best one's, over games of the same length.
+                    const measured: ProfileSummary[] = library.profiles(g.id).filter((p: ProfileSummary): boolean => p.results !== undefined).sort((a: ProfileSummary, b: ProfileSummary): number => a.version - b.version);
+                    const means: number[] = measured.filter((p: ProfileSummary): boolean => p.results?.gameSeconds === measured[0].results?.gameSeconds).map((p: ProfileSummary): number => p.results?.mean ?? 0);
+                    return {
+                        ...g,
+                        hasLaya: currentCheckpoints(library, g.id).length > 0,
+                        ...(means.length ? { first: means[0], best: Math.max(...means) } : {}),
+                        wide: library.file(g.id, WIDE_COVERS[0]) !== undefined,
+                    };
+                });
                 sendJson(res, 200, { games });
             } else if (req.method === "GET" && (m = /^\/api\/games\/([a-z0-9-]+)$/.exec(path))) {
                 sendJson(res, 200, gameDetail(m[1]));
@@ -1358,6 +1514,27 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     return;
                 }
                 serveFile(res, file, "image/png");
+            } else if (req.method === "GET" && (m = /^\/api\/games\/([a-z0-9-]+)\/(cover|wide)$/.exec(path))) {
+                const id: string = m[1];
+                const file: string | undefined = (m[2] === "wide" ? WIDE_COVERS : COVERS).map((name: string): string | undefined => library.file(id, name)).find(Boolean);
+                if (!file) {
+                    sendJson(res, 404, { error: "no picture" });
+                    return;
+                }
+                serveFile(res, file, IMAGE_TYPES[extname(file)], "max-age=300");
+            } else if (req.method === "GET" && path === "/api/settings") {
+                sendJson(res, 200, { tests: readTestSettings(config.home) });
+            } else if (req.method === "POST" && path === "/api/settings") {
+                const body: Record<string, unknown> = (await readJson(req)) as Record<string, unknown>;
+                const tests: unknown = body.tests;
+                const low: unknown = tests && typeof tests === "object" ? (tests as Record<string, unknown>).lowFaults : undefined;
+                if (typeof low !== "boolean") {
+                    sendJson(res, 400, { error: "tests.lowFaults must be true or false" });
+                    return;
+                }
+                writeTestSettings(config.home, { lowFaults: low });
+                hub.broadcast({ type: "settings" });
+                sendJson(res, 200, { tests: readTestSettings(config.home) });
             } else if (req.method === "GET" && (m = /^\/api\/games\/([a-z0-9-]+)\/profiles\/(\d+)$/.exec(path))) {
                 sendJson(res, 200, { profile: library.profile(m[1], Number(m[2])) ?? null });
             } else if (req.method === "POST" && (m = /^\/api\/games\/([a-z0-9-]+)\/active$/.exec(path))) {
@@ -1365,8 +1542,47 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 library.setActive(m[1], intIn(body.version, "version", 1, 1_000_000, 1));
                 hub.broadcast({ type: "library" });
                 sendJson(res, 200, gameDetail(m[1]));
+            } else if (req.method === "POST" && path === "/api/android/apk") {
+                // An Android game's APK, for the wizard: written aside whole (the body is the file), then read (its package,
+                // activity, name and native code); the game takes it in when it is added (`apkUpload`).
+                const upload: string = randomUUID();
+                const dir: string = join(config.runsDir, "apks");
+                mkdirSync(dir, { recursive: true });
+                const file: string = join(dir, `${upload}.apk`);
+                let size: number = 0;
+                const out: WriteStream = createWriteStream(file);
+                try {
+                    for await (const chunk of req) {
+                        size += (chunk as Buffer).length;
+                        if (size > MAX_APK_BYTES) {
+                            throw new Error(`the APK is over ${MAX_APK_BYTES >> 20} MB`);
+                        }
+                        if (!out.write(chunk)) {
+                            await new Promise<void>((resolve: () => void): void => {
+                                out.once("drain", resolve);
+                            });
+                        }
+                    }
+                    await new Promise<void>((resolve: () => void, reject: (err: Error) => void): void => {
+                        out.end((err?: Error | null): void => (err ? reject(err) : resolve()));
+                    });
+                    const info: ApkInfo = await readApk(requireSdk(), file);
+                    sendJson(res, 200, { upload, ...info, runsHere: runsOn(info, hostAbi()), abi: hostAbi() });
+                } catch (err: unknown) {
+                    out.destroy();
+                    rmSync(file, { force: true });
+                    sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+                }
             } else if (req.method === "POST" && path === "/api/games") {
                 const body: Record<string, unknown> = (await readJson(req)) as Record<string, unknown>;
+                // An Android game added in the wizard brings the APK it uploaded: copied into the game's folder as <id>.apk.
+                const apkUpload: string | undefined = typeof body.apkUpload === "string" && /^[0-9a-f-]{36}$/.test(body.apkUpload) ? body.apkUpload : undefined;
+                delete body.apkUpload;
+                const uploaded: string | undefined = apkUpload ? join(config.runsDir, "apks", `${apkUpload}.apk`) : undefined;
+                if (apkUpload && !existsSync(uploaded as string)) {
+                    sendJson(res, 400, { error: "the APK uploaded for this game is gone: choose it again" });
+                    return;
+                }
                 const id: string = String(body.id ?? "");
                 if (library.has(id)) {
                     sendJson(res, 409, { error: `the library already has a game ${id}` });
@@ -1381,6 +1597,15 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 }
                 let game: GameDefinition;
                 try {
+                    if (uploaded) {
+                        body.android = { ...((body.android as Record<string, unknown> | undefined) ?? {}), apk: `${id}.apk` };
+                    }
+                    validateGame(body);
+                    if (uploaded) {
+                        mkdirSync(library.userDirFor(id), { recursive: true });
+                        copyFileSync(uploaded, join(library.userDirFor(id), `${id}.apk`));
+                        rmSync(uploaded, { force: true });
+                    }
                     game = library.saveGame(body as unknown as GameDefinition);
                 } catch (err: unknown) {
                     // A definition the library refuses is the request's fault: the error names the field.
@@ -1509,7 +1734,13 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 }
                 sendJson(res, 202, { warming });
             } else if (req.method === "GET" && path === "/api/runs") {
-                sendJson(res, 200, { runs, current: current?.record.id ?? null });
+                // A kept test's record may have got its videos from the command line meanwhile.
+                runs.forEach((r: RunRecord, i: number): void => {
+                    if (r.edge && r.id !== current?.record.id) {
+                        runs[i] = runStore.fresh(r);
+                    }
+                });
+                sendJson(res, 200, { runs: runs.map(shown), current: current?.record.id ?? null });
             } else if (req.method === "POST" && path === "/api/runs") {
                 if (current) {
                     sendJson(res, 409, { error: "a run is in progress" });
@@ -1630,6 +1861,11 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             } else if (req.method === "GET" && (m = /^\/api\/runs\/([\w-]+)\/files\/([\w][\w.-]*(?:\/[\w][\w.-]*)*)$/.exec(path))) {
                 // A path in the run's folder: a training's end screens are under work/shots-<version>/.
                 const file: string | undefined = runStore.file(m[1], m[2]);
+                if (file && FILM_TYPES.includes(extname(m[2]))) {
+                    // A fault's video (src/edge/clip.ts).
+                    serveVideo(res, file, req.headers.range);
+                    return;
+                }
                 const type: string | undefined = IMAGE_TYPES[extname(m[2])];
                 if (!file || !type) {
                     sendJson(res, 404, { error: "no such file" });
@@ -1657,7 +1893,8 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
         } else if (path === "/ws" && ownHost(req.headers.host) && ownOrigin(req.headers.origin, req.headers.host)) {
             viewers.handleUpgrade(req, socket, head, (ws: WebSocket): void => {
                 hub.addViewer(ws);
-                ws.send(JSON.stringify({ type: "hello", run: current?.record ?? runs[0] ?? null }));
+                const latest: RunRecord | undefined = current?.record ?? runs[0];
+                ws.send(JSON.stringify({ type: "hello", run: latest ? shown(latest) : null }));
             });
         } else {
             socket.destroy();
@@ -1693,6 +1930,7 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
             await daemonStart?.catch((): undefined => undefined);
             await daemon?.stop();
             await stopLaya();
+            await devices?.shutdown();
         },
     };
 }
@@ -1707,7 +1945,9 @@ export function perceptionFor(suggested: string | undefined): Perception | undef
                 ? Perception.PIXI
                 : suggested === "cocos"
                     ? Perception.COCOS
-                    : suggested === "pixels"
-                        ? Perception.PIXELS
-                        : undefined;
+                    : suggested === "three"
+                        ? Perception.THREE
+                        : suggested === "pixels"
+                            ? Perception.PIXELS
+                            : undefined;
 }

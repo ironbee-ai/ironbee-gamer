@@ -46,9 +46,14 @@ function holdKey(action: GameAction | undefined): string {
     return action ? JSON.stringify([[...(action.keys ?? [])].sort(), action.pointer ?? false]) : JSON.stringify([[], false]);
 }
 
+/** Whether an action does something the moment it is decided, beside what it holds. */
+function clicks(action: GameAction): boolean {
+    return Boolean(action.click) || Boolean(action.swipe) || Boolean(action.clickOn);
+}
+
 /** Whether playing `action` while `held` is down changes anything: a click, or other keys or pointer. */
 export function changesInput(action: GameAction, held: GameAction | undefined): boolean {
-    return Boolean(action.click) || holdKey(action) !== holdKey(held);
+    return clicks(action) || holdKey(action) !== holdKey(held);
 }
 
 /** Whether `action` puts down something `held` does not keep down: a key, the pointer. */
@@ -75,7 +80,7 @@ export function planInputs(slots: TimedInput[], heldAtStart: GameAction | undefi
             continue;
         }
         const first: GameAction = inputs[0].action;
-        if (!first.click && presses(first, heldAtStart) && !slot.action.click && holdKey(slot.action) === holdKey(heldAtStart)) {
+        if (!clicks(first) && presses(first, heldAtStart) && !clicks(slot.action) && holdKey(slot.action) === holdKey(heldAtStart)) {
             inputs.push(slot);
         }
         break;

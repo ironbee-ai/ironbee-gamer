@@ -1,6 +1,8 @@
 import { DistillOptions, DistillResult } from "../../../src/distill/distiller";
 import { EngineKind } from "../../../src/engine";
 import { Library } from "../../../src/library/store";
+import { WriteGoalOptions } from "../../../src/reader/goal-writer";
+import { FoundStart } from "../../../src/reader/start-finder";
 import { profileHash } from "../../../src/run/decision-log";
 import { layaToTeach, trainFor, TrainForDeps, TrainForResult } from "../../../src/train/train-for";
 import { Decider, TrainOptions, TrainResult } from "../../../src/train/trainer";
@@ -56,6 +58,35 @@ describe("trainFor", (): void => {
             return { checkpoint: "/laya/vN-r0", teacher: "rules", profileVersion: options.profileVersion as number } as DistillResult;
         },
         distillDefaults: { teacher: "rules" as never, minRows: 100, gameSeconds: 5, parallel: 1, rounds: 1, studentGames: 2, epochs: 1, port: 1 },
+    });
+
+    it("makes a game the person added ready before its first training: the way in found, how it is played written", async (): Promise<void> => {
+        library.saveGame({ ...fakeGameDefinition(), goal: "" });
+        const order: string[] = [];
+        const log: string[] = [];
+        const base: TrainForDeps = deps();
+        const ready: TrainForDeps = {
+            ...base,
+            findStart: async (): Promise<FoundStart> => {
+                order.push("start");
+                return { start: [{ press: ["Enter"], advanceMs: 1000 }], added: 1, verifiedOn: [1001], screen: "the level" };
+            },
+            writeGoal: async (o: WriteGoalOptions): Promise<string> => {
+                order.push(`goal after ${o.game.start?.length} step`);
+                return "Space jumps.";
+            },
+            train: async (o: TrainOptions): Promise<TrainResult> => {
+                order.push(`training: ${library.game(o.gameId).goal}`);
+                return base.train(o);
+            },
+        };
+        const options = { gameId: "fake-runner", engine: EngineKind.RULES, iterations: 1, workDir: root, hooks: { train: { onLog: (l: string): void => void log.push(l) } } };
+        await trainFor(ready, options);
+        expect(order).toEqual(["start", "goal after 1 step", "training: Space jumps."]);
+        expect(library.game("fake-runner")).toMatchObject({ startFound: true, goal: "Space jumps." });
+        expect(log.join("\n")).toMatch(/the way in: 1 step added/);
+        await trainFor(ready, options);
+        expect(order).toHaveLength(4);
     });
 
     async function train(engine: EngineKind, more: Partial<Parameters<typeof trainFor>[1]> = {}): Promise<{ result: TrainForResult; taught: Array<[number, boolean]> }> {
