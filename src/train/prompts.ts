@@ -264,6 +264,8 @@ export interface TunePromptInput {
     userNote?: string;
     /** The attempt before this one was cut off at its time limit (minutes), nothing of it kept: this one is to decide sooner. */
     ranOutOfTime?: number;
+    /** The numbers of the version it writes are tried in a simulation of the game before it plays (practice.ts). */
+    practised?: boolean;
 }
 
 /** A setback as the tuner reads it. */
@@ -336,6 +338,11 @@ export function tunableProfile(profile: Profile, withTeacher: boolean): Record<s
     };
 }
 
+const NAMED_NUMBERS: string =
+    "THE NUMBERS IN YOUR RULES ARE TRIED FOR YOU. Before your version plays, the numbers it names are tried by the thousand in a simulation of the game, and the best are written in. So gather those worth trying " +
+    "(margins, distances, times ahead, limits, strengths of a correction; 5 to 20 in all, not the game's own constants) in one object at the top of the function that uses them, `var KNOBS = { name: number, … };`, plain numbers only, " +
+    "in the extractor, the teacher or both, and read them from it. Spend your effort on what numbers cannot mend: what the state does not see, and rules that are wrong or missing.";
+
 export function tunePrompt(input: TunePromptInput): string {
     const { game } = input;
     const withTeacher: boolean = input.rules === true;
@@ -376,7 +383,7 @@ ${
     input.ranOutOfTime !== undefined
         ? `\nYOUR PREVIOUS ATTEMPT RAN OUT OF TIME. It was cut off at its ${input.ranOutOfTime}-minute limit before its reply was finished, and nothing of it was kept — what it had worked out is lost too. This attempt has the same limit. Decide sooner: make the one change you are most confident in (or a few small ones), leave out what would need long study, and write the reply in full.\n`
         : ""
-}${userNoteRule(input.userNote)}Study the runs: what caused each game to end or stall, and each setback — what did they have in common, how early could it be seen coming, and which rule should have acted then and did not (a danger seen but not acted on, a rule that kept to its plan, a control too slow to hold its line)? Is it the state (missing / wrong / hard-to-use fields, perception bugs), the instructions (wrong or unclear rule), the actions, or the timing (tickMs / decideOn)? Then write an improved profile, starting from the best one. Change what the evidence points to; keep what works.
+}${input.practised ? `\n${NAMED_NUMBERS}\n` : ""}${userNoteRule(input.userNote)}Study the runs: what caused each game to end or stall, and each setback — what did they have in common, how early could it be seen coming, and which rule should have acted then and did not (a danger seen but not acted on, a rule that kept to its plan, a control too slow to hold its line)? Is it the state (missing / wrong / hard-to-use fields, perception bugs), the instructions (wrong or unclear rule), the actions, or the timing (tickMs / decideOn)? Then write an improved profile, starting from the best one. Change what the evidence points to; keep what works.
 Where you fix a failure, add regression tests that pin the fix down. A test runs the extractor over one saved window from its first frame (fresh memory; the first 3 frames are warm-up) and checks a JavaScript expression over \`state\` (and \`choice\`, the engine's decision, only if needsChoice) at the given frames ("all", or a list of frame indices). Tests may only name the windows listed above; a window's \`unread\` frames are ones the page could not be read on — the extractor never saw them, so a test checks nothing there.
 
 Reply with ONLY a JSON object, no prose, no code fence:

@@ -50,6 +50,9 @@ src/
     trainer.ts              Trainer: setup (new game) + tuning iterations + windows + acceptance
     train-for.ts            trainFor: a training for the engine chosen — Jev, the rules, or for Laya the rules then a distillation (layaToTeach: Laya alone when it has no model of its version)
     prompts.ts              setup and tune prompts
+    practice.ts             the numbers in the rules tried in a simulation written from the game's code: makeGround (checked against real games), searchKnobs
+    practice-worker.ts      a worker thread that plays it
+    knobs.ts                the numbers a version's rules name (KNOBS), read and written in the source
     regression.ts           offline regression tests over saved windows
     teacher-writer.ts       TeacherWriter: the trainer writes teach(state); checked (agreement, own play); saved as a version
     claude.ts               the trainer as the Claude Code CLI (childEnv, Read rule, JSON reply parsing)

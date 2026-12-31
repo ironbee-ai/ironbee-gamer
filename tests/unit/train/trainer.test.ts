@@ -12,9 +12,9 @@ import { DecisionLog } from "../../../src/run/decision-log";
 import { finalReply, parseJsonObject, TrainerTimeoutError } from "../../../src/train/claude";
 import { setupPrompt } from "../../../src/train/prompts";
 import { runRegressionTests, TestResult } from "../../../src/train/regression";
-import { Decider, finerTick, playsUnseenWell, Trainer, TrainOptions, TrainResult, UNSEEN_TOLERANCE } from "../../../src/train/trainer";
+import { Decider, farApart, finerTick, playsUnseenWell, Trainer, TrainOptions, TrainResult, UNSEEN_TOLERANCE } from "../../../src/train/trainer";
 import { FakeEngine, jumpWhenClose } from "../../helpers/fake-engine";
-import { fakeGameDefinition, FakeGame, fakeProfile, RealtimeFakeGame, RUNNER_EXTRACTOR, StumblingFakeGame } from "../../helpers/fake-game";
+import { fakeGameDefinition, FakeGame, JUMP_MS, OBSTACLE_SPEED, OBSTACLE_START_X, fakeProfile, RealtimeFakeGame, RUNNER_EXTRACTOR, StumblingFakeGame } from "../../helpers/fake-game";
 
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -117,6 +117,102 @@ describe("Trainer", (): void => {
             expect(same.log.join("\n")).toMatch(/deciding every 64 ms stays/);
             expect((await trained(192, 0)).log.join("\n")).not.toMatch(/every 96 ms/);
         });
+    });
+
+    describe("practice: the numbers in the rules, tried in a simulation of the game", (): void => {
+        /** Jumps far too late for the obstacle: a number, not a rule, is wrong. */
+        const rules: (from: number) => string = (from: number): string => `function teach(s) { var KNOBS = { from: ${from} }; return !s.air && s.dx !== null && s.dx >= 0 && s.dx <= KNOBS.from ? 'JUMP' : 'NOOP'; }`;
+        /** The stumbling game's moving parts, as a trainer would port them from its code. */
+        const SIM: string = `function createSim(raw, random) {
+            var find = function (s) { return raw.filter(function (d) { return d.s === s; })[0]; };
+            var x = find("i1:0,0,20,20").x, air = find("i1:40,0,20,20").y < 100 ? AIR / 2 : 0, falls = raw.filter(function (d) { return d.k === "falls"; })[0].n, t = 0, lost = 0;
+            return {
+                step: function (action, ms) {
+                    if (action.keys[0] === "Space" && air <= 0) { air = AIR; }
+                    for (var i = 0; i < ms; i++) {
+                        t++; x -= SPEED; air--;
+                        if (x <= 0 && x > -10 && air <= 0) { falls++; lost++; x = START; }
+                        if (x < -20) { x = START; }
+                    }
+                },
+                raw: function () { return [{ k: "img", s: "i1:0,0,20,20", x: Math.round(x), y: 100, w: 20, h: 20 }, { k: "img", s: "i1:40,0,20,20", x: 0, y: air > 0 ? 60 : 100, w: 20, h: 20 }, { k: "falls", n: falls }]; },
+                score: function () { return t / 100 - lost; },
+            };
+        }`.replace(/AIR/g, String(JUMP_MS)).replace(/SPEED/g, String(OBSTACLE_SPEED)).replace(/START/g, String(OBSTACLE_START_X));
+        const trained = async (answers: string[], sim?: string): Promise<{ result: TrainResult; log: string[]; prompts: string[] }> => {
+            library.saveProfile("fake-runner", { ...fakeProfile({ teacher: rules(4), tickMs: 32, setbackWhen: "raw.filter(function (d) { return d.k === 'falls'; }).map(function (d) { return d.n; })[0]" }) } as never);
+            if (sim) {
+                library.writeFile("fake-runner", "practice-sim.js", sim);
+            }
+            const log: string[] = [];
+            const prompts: string[] = [];
+            const result: TrainResult = await new Trainer({
+                library,
+                engine: new FakeEngine((): string => "NOOP"),
+                openBrowser: (): GameBrowser => new StumblingFakeGame(),
+                trainer: { command: "claude", model: "opus" },
+                fetchText: async (): Promise<string> => "",
+                ask: async (prompt: string): Promise<string> => {
+                    prompts.push(prompt);
+                    const answer: string | undefined = answers.shift();
+                    if (answer === undefined) {
+                        throw new Error("no more answers");
+                    }
+                    return answer;
+                },
+            }).train({ gameId: "fake-runner", decider: Decider.RULES, iterations: 1, gameSeconds: 30, practiceMs: 1_500, workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
+            return { result, log, prompts };
+        };
+        const reply: (sim: string | null) => string = (sim: string | null): string => JSON.stringify({ sim, why: "all of it" });
+
+        it("keeps better numbers once they play better in the game, and has the tuner name its own", async (): Promise<void> => {
+            const { result, log, prompts } = await trained([reply(SIM)]);
+            const best: Profile = library.profile("fake-runner", result.bestVersion) as Profile;
+            expect(log.join("\n")).toMatch(/=> v2 saved: practised numbers, [\d.]+ against [\d.]+ over 5 games/);
+            expect(best).toMatchObject({ version: 2, origin: "practice", parent: 1, results: { mean: expect.any(Number), test: { mean: expect.any(Number) } } });
+            expect(best.results!.mean).toBeGreaterThan(library.profile("fake-runner", 1)!.results!.mean);
+            expect(prompts).toHaveLength(2);
+            expect(prompts[1]).toContain("THE NUMBERS IN YOUR RULES ARE TRIED FOR YOU");
+            expect(prompts[1]).toContain("found by practice");
+            expect(library.file("fake-runner", "practice-sim.js")).toBeDefined();
+        }, 60_000);
+
+        it("practises the numbers of the version the tuner writes, before it plays", async (): Promise<void> => {
+            // Its own rule, with a number as far off as before: practice finds a better one.
+            const written: string = rules(5);
+            const { result, log } = await trained([reply(SIM), tunerReply({ teacher: written, tickMs: 32, setbackWhen: null })]);
+            const lines: string = log.join("\n");
+            expect(lines.slice(lines.indexOf("iteration 1: tuning"))).toMatch(/practice: \d+ sets of numbers tried over \d+ simulated games.*from 5 → /);
+            expect(result.history[result.history.length - 1].note).toMatch(/Its numbers after practice: .*from 5 → /);
+        }, 60_000);
+
+        it("needs no more games where the two versions are far apart", (): void => {
+            expect(farApart([29885, 43790, 31510, 22940, 41985, 20820], [54790, 45090, 44750, 51000, 39000, 47000])).toBe(true);
+            expect(farApart([5160, 10950, 12985, 21415], [7070, 10020, 21635, 13300])).toBe(false);
+            expect(farApart([5, 5, 5], [6, 6, 6])).toBe(true);
+            expect(farApart([5, 5, 5], [5, 5, 5])).toBe(false);
+        });
+
+        it("uses the simulation of an earlier training where it still holds", async (): Promise<void> => {
+            const { log, prompts } = await trained([], SIM);
+            expect(log.join("\n")).toMatch(/the simulation of an earlier training still holds/);
+            expect(prompts).toHaveLength(1);
+        }, 60_000);
+
+        it("uses no simulation that does not hold: the trainer is told what is off, and the training goes on without", async (): Promise<void> => {
+            const wrong: string = SIM.replace("x -= ", "x += ");
+            const { result, log, prompts } = await trained([reply(wrong), reply(wrong), reply(wrong)]);
+            expect(prompts[1]).toContain("IT WAS CHECKED AGAINST THE REAL GAMES");
+            expect(log.join("\n")).toMatch(/no simulation held against the real games/);
+            expect(result.savedVersions).toEqual([]);
+            expect(prompts[3]).not.toContain("ARE TRIED FOR YOU");
+        }, 60_000);
+
+        it("trains as before where the game cannot be simulated", async (): Promise<void> => {
+            const { result, log } = await trained([reply(null)]);
+            expect(log.join("\n")).toMatch(/cannot be practised without its page: all of it/);
+            expect(result.savedVersions).toEqual([]);
+        }, 60_000);
     });
 
     describe("setbacks: what goes wrong while the game goes on", (): void => {

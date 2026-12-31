@@ -70,6 +70,19 @@ describe("ProgressTracker", (): void => {
         expect(t.progress.results).toEqual(["v1 written", "v1 scores 13.0", "v2 saved: 44.7 (was 13.0)", "not kept: 40.0 (best 44.7)"]);
     });
 
+    it("says what practice is doing, and what it found", (): void => {
+        const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 1 });
+        t.onPhase("measuring v4 on seeds 101, 202, 303");
+        t.onPhase("practice: trying numbers for v4's rules");
+        expect(states(t.progress)).toBe("ct");
+        expect(t.progress.stages[0].detail).toBe("trying numbers for v4's rules");
+        t.onLog("  => v5 saved: practised numbers, 14510.0 against 10067.5 over 12 games");
+        expect(t.progress.results).toEqual(["v5 saved, its numbers found by practice: 14510.0 (was 10067.5)"]);
+        t.onPhase("iteration 1/1: the tuner is reading the runs");
+        t.onPhase("iteration 1: practising the new version's numbers");
+        expect(t.progress.stages[1].detail).toMatch(/simulation of the game/);
+    });
+
     it("counts an iteration turned away for playing worse paused, or on unseen seeds, as done", (): void => {
         let now: number = 0;
         const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 3 }, (): number => now);

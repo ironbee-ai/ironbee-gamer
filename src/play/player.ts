@@ -64,6 +64,8 @@ const DEFAULT_LAG_MS: number = 30;
 /** REALTIME: the step that lands a decision's input, after the engine answered. */
 const STEP_MS: number = 5;
 const SAMPLES_PER_EPISODE: number = 6;
+/** A game whose frames would be longer than this in all (as JSON) is not kept whole. */
+const MAX_FRAMES_CHARS: number = 40_000_000;
 const DEFAULT_MAX_HOLD_MS: number = 800;
 const MIN_SUB_STEP_MS: number = 16;
 /** A tick the engine was not asked about is sent to viewers at most this often. */
@@ -133,6 +135,17 @@ export interface SetbackMoment {
     windowInfo: WindowFrameInfo[];
 }
 
+/** A game's frame with what was decided on it, kept whole for practice (src/train/practice.ts). */
+export interface GameFrame {
+    gameMs: number;
+    raw: unknown;
+    score: number;
+    /** The action in force from this frame to the next; none before the first decision. */
+    choice?: string;
+    /** The page could not be read on this frame: the extractor never saw it. */
+    unread?: boolean;
+}
+
 export interface EpisodeResult {
     episode: number;
     seed?: number;
@@ -172,6 +185,8 @@ export interface EpisodeResult {
     failureInfo?: WindowFrameInfo[];
     /** What went wrong while the game went on (collected for training, by the profile's `setbackWhen`): how often, and the first ones. */
     setbacks?: { count: number; error?: string; moments: SetbackMoment[] };
+    /** Every frame of the game (`collect.frames`), from its start; none when they would take too much room. */
+    frames?: GameFrame[];
     /** Things perceived for the first time after the horizon the profile was trained on. */
     novel?: NovelThing[];
     stopped?: boolean;
@@ -232,7 +247,7 @@ export interface PlayOptions {
     /** Saves each episode's end screen into this directory. */
     screenshotDir?: string;
     /** Collects training evidence: the last raw frames of a failure, and what is new after `noveltyAfterMs`. */
-    collect?: { windowFrames: number; noveltyAfterMs?: number; cropDir?: string };
+    collect?: { windowFrames: number; noveltyAfterMs?: number; cropDir?: string; /** Every frame too (EpisodeResult.frames). */ frames?: boolean };
     /** The game's own perception script (a custom adapter). */
     customScript?: string;
     /** REALTIME: how late a decision acts before any was timed (default 30 ms). */
@@ -462,7 +477,12 @@ export class Player {
             options.collect && profile.setbackWhen && profile.setbackWhen !== NO_SETBACKS ? new SetbackWatch(profile.setbackWhen, seed) : undefined;
         const setbacks: SetbackMoment[] = [];
         let setbackCount: number = 0;
+        /** The whole game, when asked for: dropped once it would take too much room. */
+        let frames: GameFrame[] | undefined = options.collect?.frames ? [] : undefined;
+        let mostFrames: number = Infinity;
         const firstSeen: Map<string, { atMs: number; example: Record<string, unknown> }> = new Map();
+        /** The action in force: the last one decided. */
+        let lastChoice: string | undefined;
         let gameMs: number = 0;
         /** The game time filmed so far, the episodes before this one and the way in with it. */
         let filmedMs: number = marks?.[marks.length - 1]?.gameMs ?? 0;
@@ -555,6 +575,15 @@ export class Player {
             const reading: ScoreReading = game.score.expression
                 ? overOf(game, result.score ?? {}, state)
                 : { over: Boolean((state as { over?: unknown })?.over), score: numberOr((state as { score?: unknown })?.score, 0) };
+            if (frames) {
+                if (frames.length === 0) {
+                    mostFrames = Math.floor(MAX_FRAMES_CHARS / Math.max(1, (JSON.stringify(result.raw) ?? "").length));
+                }
+                frames.push({ gameMs, raw: result.raw, score: numberOr(reading.score, 0), ...(lastChoice !== undefined ? { choice: lastChoice } : {}), ...(result.readError ? { unread: true } : {}) });
+                if (frames.length > mostFrames) {
+                    frames = undefined;
+                }
+            }
             // The game's end is its own evidence; a frame with no state says nothing.
             if (setbackWatch && !reading.over && !isExtractorErrorState(state) && setbackWatch.began(state, result.raw, gameMs)) {
                 setbackCount++;
@@ -653,7 +682,6 @@ export class Player {
         const playStarted: number = Date.now();
         let current: Observed = observe(await step({ advanceMs: 0 }));
 
-        let lastChoice: string | undefined;
         /** The mouse button is held down (the last action held the pointer). */
         let pointerHeld: boolean = false;
         let lastSignature: string | undefined;
@@ -1006,6 +1034,9 @@ export class Player {
                         samples.push(record);
                     }
                     lastChoice = action.id;
+                    if (frames?.length) {
+                        frames[frames.length - 1].choice = action.id;
+                    }
 
                     // Input: the action's keys (and pointer) held — held again, they stay down — and a click only when
                     // just decided: a decision that stands (unasked, or no answer that was an action) does not click again.
@@ -1096,6 +1127,7 @@ export class Player {
             ...(endScreenshot ? { endScreenshot } : {}),
             ...(options.collect && over ? { failureWindow: [...window], failureInfo: [...windowInfo] } : {}),
             ...(setbackWatch ? { setbacks: { count: setbackCount, ...(setbackWatch.error !== undefined ? { error: setbackWatch.error } : {}), moments: setbacks } } : {}),
+            ...(frames ? { frames } : {}),
             ...(novel ? { novel } : {}),
             ...(stopped ? { stopped: true } : {}),
         };

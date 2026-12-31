@@ -352,6 +352,7 @@ play the best version on fixed seeds (several games at once)
     things perceived for the first time
   → the trainer writes a new version + regression tests that pin its fix down
   → it must pass every regression test offline (one repair round)
+  → the numbers in its rules are practised: tried by the thousand in a simulation of the game
   → it plays the same seeds → kept only if its mean is higher
 ```
 
@@ -373,6 +374,13 @@ the trainer writes the rules (in words for Jev, as code for Laya), and Laya lear
 `ibgamer train <game> --check-only` only says what it would fix; `--no-check` trains without the checks, with the
 trainer's own options (`--decider`, `--seeds`, `--realtime --simulated`, `--plan`, …). `ibgamer laya distill`
 teaches Laya by hand.
+
+**Practice.** Some of what makes rules good is numbers: how much room to leave, from how far to brake. A training plays
+real games, a handful for each version, too few to find them. So the trainer also writes the game's moving parts as a
+small simulation, from the page's own code. It is held against the games just played, and used only where it comes to
+what they came to; the numbers are then tried there by the thousand, without the page, on the machine's own cores. The
+real game has the last word: new numbers are kept only if they play better in it. A game whose code cannot be written
+so is trained without practice, and the log says why.
 
 **For real time.** A game that does not wait for the player is trained for it (**For real time** in the
 Train dialog and the wizard, `ibgamer train <game> --realtime`): the rules decide late, as Laya answers live on a

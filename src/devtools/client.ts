@@ -13,7 +13,7 @@ import { GameTool, OpenRequest, OpenResult, ProbeResult, SpriteCropsResult, Step
 const CALL_TIMEOUT_MS: number = 90_000;
 
 /** A page that was slow or cut off, not one that is wrong: the same address may answer the next time. */
-const DID_NOT_COME: RegExp = /daemon at \S+ timed out|page\.goto: Timeout|net::ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET|ADDRESS|NAME|EMPTY|HTTP2|QUIC)/;
+const DID_NOT_COME: RegExp = /daemon at \S+ timed out|page\.goto: Timeout|net::ERR_(?:TIMED_OUT|CONNECTION|NETWORK|INTERNET|ADDRESS|NAME|EMPTY|SOCKET|HTTP2|QUIC)/;
 
 export class DevtoolsError extends Error {
     constructor(

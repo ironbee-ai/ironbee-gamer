@@ -161,6 +161,35 @@ failure window), and training stops once the best version's mean reaches it.
    decisions up to 4 s before and the raw frames, and 6 of an evaluation are shown to the tuner and saved as windows
    (`v<N>-seed<S>-setback<K>`). A window is 70 frames or 4 s, whichever is more. They are evidence, not the measure: a
    version is still kept by its score.
+   **Practice** (`practiseBest`, src/train/practice.ts, knobs.ts, practice-worker.ts): a trainer reads code and writes
+   rules well, but the numbers in them (how much room to leave, from how far to brake) it guesses, and a training plays a
+   version a handful of times, too few to tell one number from the next. So once a training, the games just measured are
+   kept frame by frame (`collect.frames`), the code of the page the game is PLAYED on is collected (after the game's start:
+   the page it was added by may be a menu that leads there), and the trainer writes the game's moving parts as a simulation
+   (`createSim(raw, random)`: `step`, `raw`, `score`, `over`) and the rules again with their numbers named in a `KNOBS`
+   object (`practice-prompt.md` / `practice-reply-<k>.txt`). Nothing of it is taken on trust:
+   - `decisionTime`: rules that take over 2 ms a decision (a deep search each time) cannot be played some hundreds of games
+     in the time, so the trainer is asked to write them faster too;
+   - `sameDecisions`: the rules written again must decide as they did;
+   - `checkGround`: from real frames, with the decisions made there, it must come to the state the game came to a second
+     later (median skill 0.5 over the state's fields against "nothing changes", at most a quarter of them below 0: a median
+     alone let an obstacle moving the wrong way pass), and the rules must score within twice and half of what they do in the
+     game. Two repairs, told what is off; then, or where the trainer says it cannot be written (`sim: null`), the training
+     goes on as before;
+   - `searchKnobs`: each number alone at 0.5 to 2 times itself, then sets of numbers around the best (cross-entropy, never
+     past 3 times), for 2 minutes on half the machine's cores (worker threads; no environment is passed to them), every
+     play from a real start **to the end of the game's time**: chosen on 15 s of 60 they took what was near and played worse
+     (measured 2026-12-31). A setback costs 3 s of score. Judged on starts the search never saw, two standard errors better;
+   - the real game last: old and new numbers over the training and the unseen seeds together, twice where they are close
+     (`farApart`) and the game does not replay. Kept as a version of its own (`origin: practice`); else the simulation is not used again in this training.
+   The simulation stays with the game (`practice-sim.js`, not shared: it is written from the game's own code) and is checked
+   again by the next training before a new one is asked for. While it holds, the tuner is told to name its numbers
+   (`NAMED_NUMBERS`), and every version it writes is practised before it plays (`practiseCandidate`; kept as written where
+   nothing plays better or its regression tests fail). Only with the rules deciding every tick and the clock paused.
+   Measured 2026-12-31 on three games: the simulation ranked a bike's four versions and a brick game's two as the real
+   games had; the bike's search found, twice from scratch, that it left oncoming cars twice the room it needed, and over ten unseen
+   seeds the real game went from 9,330 to 13,602 (eight of ten better). The brick game's numbers were near right already:
+   nothing was gained there, and the real game is what said so. A game that already never fails gains nothing either.
 3. **Tune**: the tune prompt carries the best version and its evidence (last 25 decisions per episode,
    ~6 samples, its setbacks with what led to them, extractor errors and invalid answers each with the first error, end-screen paths, novel sprites with crops), the
    latest rejected candidate and why it was not kept, the history, the windows and the existing tests.

@@ -534,3 +534,117 @@ export class Teacher {
         throw new ScriptError("the teacher answered neither an action nor probabilities");
     }
 }
+
+/** A stretch of play inside a practice ground (PracticeGround.run). */
+export interface PracticeStretch {
+    /** Real frames, the last one the start; the ones before it only fill the extractor's memory. */
+    warm: Array<{ raw: unknown; nowMs: number }>;
+    ticks: number;
+    tickMs: number;
+    seed: number;
+    /** The actions to play, one a tick; none: the rules decide. */
+    choices?: string[];
+}
+
+export interface PracticeOutcome {
+    /** Points made since the start, by the practice ground's own count. */
+    gain: number;
+    setbacks: number;
+    over: boolean;
+    /** Ticks played (fewer than asked when the game ended). */
+    ticks: number;
+    /** The state at the end, as the extractor made it from the practice ground's raw input. */
+    state: unknown;
+}
+
+/** One stretch may take this long: some hundreds of ticks of rules and simulation. */
+const PRACTICE_TIMEOUT_MS: number = 5_000;
+
+/**
+ * Runs in a practice ground's context: the simulation, the extractor and the rules together, so a tick crosses no
+ * boundary. The raw input goes through JSON as the page's does: the extractor can change nothing of the simulation's.
+ */
+const PRACTICE: string = `(function () {
+    var clone = function (v) { return v === undefined ? null : JSON.parse(JSON.stringify(v)); };
+    var pick = function (answer) {
+        if (answer === null || typeof answer !== "object") { return answer; }
+        var best, most = 0;
+        for (var id in answer) { if (answer[id] > most) { most = answer[id]; best = id; } }
+        return best;
+    };
+    globalThis.__practise = function (job, actions, gapMs) {
+        var byId = {}, i, memory = {}, state = null, now = 0, raw = null, count, wasTrue = false, started = false, lastAt = -Infinity, setbacks = 0;
+        actions.forEach(function (a) { byId[a.id] = a; });
+        var look = function () {
+            __clock(now);
+            state = clone(__extract(clone(raw), memory, { lagMs: 0, nowMs: now }));
+            if (!__setback) { return; }
+            var v;
+            try { v = __setback(state, raw); } catch (e) { return; }
+            var rose;
+            if (typeof v === "number") { rose = count !== undefined && v > count; count = v; } else { rose = started && !!v && !wasTrue; wasTrue = !!v; }
+            started = true;
+            if (rose && now - lastAt >= gapMs) { lastAt = now; setbacks++; }
+        };
+        for (i = 0; i < job.warm.length; i++) { raw = job.warm[i].raw; now = job.warm[i].nowMs; look(); }
+        setbacks = 0;
+        if (!job.ticks) { return { gain: 0, setbacks: 0, over: false, ticks: 0, state: state }; }
+        var sim = __sim(clone(raw), Math.random), over = false, last;
+        for (i = 0; i < job.ticks && !over; i++) {
+            var ask = true, id;
+            if (last !== undefined && __askWhen) { try { ask = !!__askWhen(state); } catch (e) { ask = true; } }
+            if (job.choices) { id = job.choices[i]; } else if (ask) { id = pick(__teach(clone(state))); }
+            // As in the game: not asked, or where the rules answer no action, the last one stands.
+            if (!byId[id]) { id = last !== undefined ? last : actions[0].id; }
+            last = id;
+            sim.step(clone(byId[id]), job.tickMs);
+            now += job.tickMs;
+            raw = clone(sim.raw());
+            look();
+            over = sim.over ? !!sim.over() : false;
+        }
+        var gain = +sim.score();
+        if (!isFinite(gain)) { throw new Error("score() is not a number"); }
+        return { gain: gain, setbacks: setbacks, over: over, ticks: i, state: state };
+    };
+})()`;
+
+/**
+ * A game's rules played in a small simulation of the game, written by the trainer from the game's code (`createSim(raw,
+ * random)`: `step(action, ms)`, `raw()`, `score()`, `over()`), without the page: thousands of times what a browser plays.
+ */
+export class PracticeGround {
+    private readonly context: vm.Context;
+    private readonly actionsJson: string;
+
+    constructor(
+        source: { sim: string; extractor: string; teacher: string; setbackWhen?: string; askWhen?: string },
+        actions: ReadonlyArray<{ id: string }>,
+        private readonly setbackGapMs: number
+    ) {
+        this.context = newContext("ibgamer-practice");
+        this.actionsJson = JSON.stringify(actions);
+        seedMath(this.context, 1);
+        for (const [name, text] of [["sim", source.sim], ["extract", source.extractor], ["teach", source.teacher]]) {
+            compile(this.context, text);
+            if (run(this.context, `(globalThis.__${name} = __compiled(), typeof __${name})`, COMPILE_TIMEOUT_MS) !== "function") {
+                throw new ScriptError(`the ${name} source is not a function`);
+            }
+        }
+        for (const [name, text, params] of [["setback", source.setbackWhen, ["state", "raw"]], ["askWhen", source.askWhen, ["state"]]] as Array<[string, string | undefined, string[]]>) {
+            if (text) {
+                compile(this.context, text, params);
+            }
+            run(this.context, `(globalThis.__${name} = ${text ? "__compiled" : "null"}, true)`, COMPILE_TIMEOUT_MS);
+        }
+        run(this.context, PRACTICE, COMPILE_TIMEOUT_MS);
+    }
+
+    run(stretch: PracticeStretch): PracticeOutcome {
+        const { seed, ...job } = stretch;
+        seedMath(this.context, seed);
+        return withInput(this.context, { __in: JSON.stringify(job), __info: this.actionsJson }, (): PracticeOutcome =>
+            parseOut(run(this.context, `JSON.stringify(__practise(JSON.parse(__in), JSON.parse(__info), ${this.setbackGapMs}))`, PRACTICE_TIMEOUT_MS)) as PracticeOutcome
+        );
+    }
+}

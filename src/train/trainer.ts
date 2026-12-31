@@ -9,6 +9,7 @@
  *       before each failure (saved as windows), things perceived for the first time
  *     → the TUNER writes a new version (+ regression tests pinning its fix)
  *     → it must pass every regression test offline (one repair round)
+ *     → the numbers in its rules are practised: tried by the thousand in a simulation of the game (practice.ts)
  *     → it plays the same seeds → kept only if its mean is higher; otherwise the best stays
  *
  * "Trained once, done" is wrong: a profile covers only the phases of a game it
@@ -17,9 +18,9 @@
  */
 
 import { ScoreReaderWriter, WrittenScore } from "../reader/score-reader";
-import { androidPackageOf } from "../devtools/protocol";
+import { collectPageCode } from "../reader/page-reader";
 import { GameBrowser } from "../devtools/client";
-import { StepRequest, StepResult } from "../devtools/protocol";
+import { Adapter, androidPackageOf, OpenRequest, ProbeResult, StepRequest, StepResult } from "../devtools/protocol";
 import { DecisionEngine, DecisionEngineError } from "../engine";
 import { LIVE_LATENCY, liveFloors, MIN_PAUSED_TICK_MS, pausedTickMs } from "../game/configs";
 import { openRequest, perceivedKinds } from "../game/open";
@@ -27,7 +28,7 @@ import { DecideOn, FailureWindow, GameAction, GameDefinition, Perception, PlanCo
 import { validateProfile, validateRegressionTest } from "../game/validate";
 import { Library, ProfileSummary } from "../library/store";
 import { guardState } from "../play/guard";
-import { EpisodeResult, Pace, Player, PlayHooks, PlayOptions, PlayResult, SetbackMoment, TickRecord } from "../play/player";
+import { EpisodeResult, GameFrame, Pace, Player, PlayHooks, PlayOptions, PlayResult, SetbackMoment, TickRecord } from "../play/player";
 import { inputSteps } from "../play/rounds";
 import { checkExpression, checkExtractor, Extractor, Teacher } from "../play/sandbox";
 import { MAX_SETBACK_MOMENTS, NO_SETBACKS } from "../play/setbacks";
@@ -36,6 +37,7 @@ import { DecisionLog } from "../run/decision-log";
 import { customScriptOf } from "../run/play";
 import { TeacherWriter } from "./teacher-writer";
 import { parseJsonObject, TrainerError, TrainerModel, TrainerTimeoutError } from "./claude";
+import { Ground, makeGround, practiceNote, practise, SearchResult } from "./practice";
 import { RealtimeTraining, setbackPrompt, setupPrompt, ShownSetback, TuneEvidence, tunePrompt } from "./prompts";
 import { runRegressionTests, TestResult } from "./regression";
 import { askTrainer } from "./trainer-cli";
@@ -57,6 +59,11 @@ export const UNSEEN_TOLERANCE: number = 0.01;
 export function playsUnseenWell(candidateMean: number, bestMean: number): boolean {
     return candidateMean >= bestMean - UNSEEN_TOLERANCE * Math.abs(bestMean);
 }
+/** Whether two versions' scores differ by more than two standard errors: more games would say the same. */
+export function farApart(a: number[], b: number[]): boolean {
+    const spread: (v: number[]) => number = (v: number[]): number => v.reduce((t: number, x: number): number => t + (x - mean(v)) ** 2, 0) / Math.max(1, v.length - 1) / v.length;
+    return Math.abs(mean(a) - mean(b)) > 2 * Math.sqrt(spread(a) + spread(b));
+}
 /** Raw frames kept before a failure: enough to see the approach, few enough to replay in seconds. */
 const WINDOW_FRAMES: number = 70;
 /** … and as many more as this takes at a version's tick: what goes wrong starts seconds before it shows. */
@@ -69,6 +76,10 @@ const MAX_SETBACKS_SHOWN: number = 6;
  * the last one tried of seven asked for), so every iteration asked for is tried.
  */
 const MAX_REJECTED_IN_A_ROW: number = 2;
+/** How long a version's numbers are tried in practice: the time of a few real games. */
+const PRACTICE_MS: number = 120_000;
+/** The game's simulation, kept with it (not shared: it is written from the game's own code): the next training checks it again instead of having it written. */
+const PRACTICE_FILE: string = "practice-sim.js";
 /** A new game first runs on its own (no input, finely sampled): what moves by itself, before blind input can end it. */
 const SETUP_WATCH_SAMPLES: number = 8;
 const SETUP_WATCH_MS: number = 100;
@@ -125,6 +136,8 @@ export interface TrainDeps {
     trainer: TrainerModel;
     /** Asks the trainer (default: the Claude Code CLI); its reply's text. */
     ask?: (prompt: string, workDir: string, signal?: AbortSignal) => Promise<string>;
+    /** Downloads a script of the page (default: fetch); tests replace it. */
+    fetchText?: (url: string) => Promise<string>;
 }
 
 /** What decides while a profile is trained. */
@@ -204,6 +217,9 @@ export interface TrainOptions {
      * prompt (setup and tuning). A version is still kept only on its scores.
      */
     note?: string;
+    /** Practise the numbers in the rules (practice.ts; default true), each search for so long (default PRACTICE_MS). */
+    practice?: boolean;
+    practiceMs?: number;
     signal?: AbortSignal;
     hooks?: TrainHooks;
 }
@@ -510,7 +526,7 @@ export class Trainer {
 
         options.hooks?.onPhase?.(`measuring v${best.version} on seeds ${seeds.join(", ")}`);
         this.log(options, `v${best.version}: playing ${seeds.length} games of ${gameSeconds} s (seeds ${seeds.join(", ")})`);
-        let bestEval: Evaluation = await this.evaluate(game, best, seeds, gameSeconds, `v${best.version}`, noveltyAfterMs, options);
+        let bestEval: Evaluation = await this.evaluate(game, best, seeds, gameSeconds, `v${best.version}`, noveltyAfterMs, options, this.practises(best, options));
         this.logEvaluation(options, `v${best.version}`, bestEval);
         // Trained for real time, a version must still play as well with the clock paused: one profile serves both.
         // The bar is how the version training began from plays paused, and it stays there: a kept version that
@@ -563,6 +579,20 @@ export class Trainer {
                 bestTest = finer.test;
             }
         }
+        /** Where the numbers of every version written from here on are tried before it plays (practice.ts). */
+        let ground: Ground | undefined;
+        if (measured && this.practises(best, options) && !options.signal?.aborted) {
+            const practised: { best: Profile; evaluation: Evaluation; test: Scores; ground?: Ground } = await this.practiseBest(
+                game,
+                { best, evaluation: bestEval, test: bestTest },
+                { seeds, testSeeds, gameSeconds, noveltyAfterMs, activate, ...(activeBefore !== undefined ? { activeBefore } : {}) },
+                { saved, history },
+                options
+            );
+            ({ best, evaluation: bestEval, test: bestTest, ground } = practised);
+        }
+        // Kept for practice only: some tens of megabytes a version.
+        bestEval.result.episodes.forEach((e: EpisodeResult): void => void delete e.frames);
         let latest: { profile: Profile; evaluation: Evaluation; why: string } | undefined;
         let rejectedInARow: number = 0;
         /** Whether this many candidates in a row kept nothing ends the training: never with the person's notes. */
@@ -587,8 +617,12 @@ export class Trainer {
             let candidate: Profile;
             let newTests: RegressionTest[];
             try {
-                ({ candidate, newTests } = await this.tune(game, best, bestEval, latest, history, gameSeconds, trainedHorizonS, options, ranOutOfTime));
+                ({ candidate, newTests } = await this.tune(game, best, bestEval, latest, history, gameSeconds, trainedHorizonS, options, ranOutOfTime, ground !== undefined));
                 ranOutOfTime = undefined;
+                if (ground) {
+                    options.hooks?.onPhase?.(`iteration ${i}: practising the new version's numbers`);
+                    candidate = await this.practiseCandidate(game, candidate, [...best.tests, ...newTests], ground, options);
+                }
             } catch (err: unknown) {
                 if (options.signal?.aborted) {
                     stopped = true;
@@ -809,7 +843,7 @@ export class Trainer {
             const { results: _results, ...rest } = best;
             const candidate: Profile = { ...rest, version: Math.max(...library.profiles(game.id).map((p: ProfileSummary): number => p.version)) + 1, createdAt: new Date().toISOString(), origin: "timing", tickMs, parent: best.version, note: `v${best.version} deciding every ${tickMs} ms instead of ${before}: nothing else changed.` };
             try {
-                const played: Evaluation = await this.evaluate(game, candidate, on.seeds, on.gameSeconds, `tick${tickMs}`, on.noveltyAfterMs, options);
+                const played: Evaluation = await this.evaluate(game, candidate, on.seeds, on.gameSeconds, `tick${tickMs}`, on.noveltyAfterMs, options, this.practises(candidate, options));
                 if (played.result.stopped) {
                     break;
                 }
@@ -852,6 +886,176 @@ export class Trainer {
             }
         }
         return now === from ? undefined : now;
+    }
+
+    /** Whether a version's numbers can be practised: rules as code, deciding every tick with the clock paused. */
+    private practises(profile: Profile, options: TrainOptions): boolean {
+        return options.iterations > 0 && options.practice !== false && options.decider === Decider.RULES && !options.realtime && !!profile.teacher && profile.decideOn === DecideOn.TICK && !profile.plan;
+    }
+
+    /**
+     * The best version with the numbers in its rules tried by the thousand in a simulation written from the game's code
+     * (practice.ts), and that simulation, for the versions the tuner writes next. The new numbers are kept only where they
+     * play better in the real game, over the training seeds and those it is never shown together, both versions playing
+     * them again where the game does not replay. A simulation whose numbers do not is not used again in this training.
+     */
+    private async practiseBest(
+        game: GameDefinition,
+        from: { best: Profile; evaluation: Evaluation; test: Scores },
+        on: { seeds: number[]; testSeeds: number[]; gameSeconds: number; noveltyAfterMs?: number; activate: boolean; activeBefore?: number },
+        kept: { saved: number[]; history: TrainResult["history"] },
+        options: TrainOptions
+    ): Promise<{ best: Profile; evaluation: Evaluation; test: Scores; ground?: Ground }> {
+        const { library } = this.deps;
+        const { best, evaluation, test } = from;
+        const games: GameFrame[][] = evaluation.result.episodes.flatMap((e: EpisodeResult): GameFrame[][] => (e.frames ? [e.frames] : []));
+        if (!games.length || (game.score.max !== undefined && evaluation.result.mean >= game.score.max)) {
+            return from;
+        }
+        try {
+            options.hooks?.onPhase?.("practice: the trainer writes the game's moving parts as a simulation");
+            const files: Array<{ path: string; what: string }> = await this.playedPageCode(game, options);
+            const saved: string | undefined = library.file(game.id, PRACTICE_FILE);
+            const minutes: number = evaluation.result.episodes.reduce((t: number, e: EpisodeResult): number => t + e.gameSeconds, 0) / 60;
+            const made: { ground: Ground; profile: Profile } | undefined = await makeGround({
+                game,
+                profile: best,
+                games,
+                gameSeconds: on.gameSeconds,
+                setbacksPerMin: (setbacksOf(evaluation.result.episodes)?.count ?? 0) / Math.max(0.01, minutes),
+                files,
+                workDir: options.workDir,
+                ...(saved ? { saved: readFileSync(saved, "utf-8") } : {}),
+                ask: (prompt: string): Promise<string> => this.ask(prompt, options.workDir, options.signal),
+                log: (line: string): void => this.log(options, line),
+                ...(options.signal ? { signal: options.signal } : {}),
+            });
+            if (!made) {
+                return from;
+            }
+            library.writeFile(game.id, PRACTICE_FILE, made.ground.sim);
+            options.hooks?.onPhase?.(`practice: trying numbers for v${best.version}'s rules`);
+            const found: SearchResult<Profile> | undefined = await practise(made.ground, made.profile, options.practiceMs ?? PRACTICE_MS, options.signal ? { signal: options.signal } : {});
+            if (!found) {
+                this.log(options, "  practice: no other numbers play better there");
+                return { ...from, ground: made.ground };
+            }
+            this.log(options, `  practice: ${practiceNote(found)}`);
+            const { results: _results, ...rest } = found.profile;
+            const candidate: Profile = {
+                ...rest,
+                version: Math.max(...library.profiles(game.id).map((p: ProfileSummary): number => p.version)) + 1,
+                createdAt: new Date().toISOString(),
+                origin: "practice",
+                parent: best.version,
+                note: `v${best.version} with other numbers in its rules, found by practice: ${practiceNote(found)}. Nothing else changed.`,
+            };
+            if (!(await this.passesTests(game, candidate, best.tests, options))) {
+                this.log(options, "  practice: with these numbers it fails the regression tests: not used");
+                return { ...from, ground: made.ground };
+            }
+            options.hooks?.onPhase?.(`practice: playing v${best.version} with the new numbers`);
+            const played: Evaluation = await this.evaluate(game, candidate, on.seeds, on.gameSeconds, "practice", on.noveltyAfterMs, options);
+            const unseen: Scores | undefined = played.result.stopped ? undefined : await this.scoreOn(game, candidate, on.testSeeds, on.gameSeconds, options);
+            if (!unseen || unseen.stopped) {
+                return from;
+            }
+            this.logEvaluation(options, `v${best.version} with practised numbers`, played);
+            const refusal: Refusal | undefined = this.rulesFailed(options, [...played.result.episodes, unseen], "in its games");
+            const all: { best: number[]; candidate: number[] } = {
+                best: [...evaluation.result.episodes.map((e: EpisodeResult): number => e.score), ...test.scores],
+                candidate: [...played.result.episodes.map((e: EpisodeResult): number => e.score), ...unseen.scores],
+            };
+            if (!refusal && !farApart(all.best, all.candidate)) {
+                // A close call in a game that does not replay is judged on twice the games: a handful tells little there.
+                const again: Scores = await this.scoreOn(game, best, on.testSeeds, on.gameSeconds, options);
+                if (again.stopped) {
+                    return from;
+                }
+                if (again.scores.some((x: number, i: number): boolean => x !== test.scores[i])) {
+                    const bestToo: Scores = await this.scoreOn(game, best, on.seeds, on.gameSeconds, options);
+                    const first: Scores = await this.scoreOn(game, candidate, on.seeds, on.gameSeconds, options);
+                    const second: Scores = await this.scoreOn(game, candidate, on.testSeeds, on.gameSeconds, options);
+                    if (bestToo.stopped || first.stopped || second.stopped) {
+                        return from;
+                    }
+                    all.best.push(...again.scores, ...bestToo.scores);
+                    all.candidate.push(...first.scores, ...second.scores);
+                }
+            }
+            const against: string = `${mean(all.candidate).toFixed(1)} against ${mean(all.best).toFixed(1)} over ${all.best.length} games`;
+            if (refusal || mean(all.candidate) <= mean(all.best)) {
+                this.log(options, `  => the practised numbers are not kept: ${refusal ? refusal.why : against}`);
+                kept.history.push({ mean: played.result.mean, kept: false, note: `${candidate.note} NOT KEPT in the real game: ${refusal ? refusal.why : against}.` });
+                return from;
+            }
+            const random: Scores = await this.randomFloor(game, candidate, on.seeds, on.gameSeconds, options);
+            if (random.stopped) {
+                return from;
+            }
+            const version: Profile = library.saveProfile(
+                game.id,
+                { ...candidate, results: this.resultsOf(played, on.seeds, on.gameSeconds, undefined, { test: { ...unseen, seeds: on.testSeeds }, random }) },
+                { activate: on.activate }
+            );
+            if (!on.activate && on.activeBefore !== undefined && library.activeVersion(game.id) !== on.activeBefore) {
+                library.setActive(game.id, on.activeBefore);
+            }
+            kept.saved.push(version.version);
+            kept.history.push({ version: version.version, mean: played.result.mean, kept: true, note: `${candidate.note} In the real game: ${against}.` });
+            this.log(options, `  => v${version.version} saved: practised numbers, ${against}`);
+            options.hooks?.onSaved?.(version);
+            return { best: version, evaluation: played, test: unseen, ground: made.ground };
+        } catch (err: unknown) {
+            // Beside the training, as deciding more often is: one that fails leaves the version as it was.
+            if (!options.signal?.aborted) {
+                this.log(options, `  practice failed: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+            }
+            return from;
+        }
+    }
+
+    /** A version the tuner wrote with better numbers from practice, where there are any that pass its tests; else as it is. */
+    private async practiseCandidate(game: GameDefinition, candidate: Profile, tests: RegressionTest[], ground: Ground, options: TrainOptions): Promise<Profile> {
+        if (!this.practises(candidate, options)) {
+            return candidate;
+        }
+        try {
+            const found: SearchResult<Profile> | undefined = await practise(ground, candidate, options.practiceMs ?? PRACTICE_MS, options.signal ? { signal: options.signal } : {});
+            if (!found) {
+                this.log(options, "  practice: no other numbers play better there: played as written");
+                return candidate;
+            }
+            const passes: boolean = await this.passesTests(game, found.profile, tests, options);
+            this.log(options, `  practice: ${practiceNote(found)}${passes ? "" : ": not used, its tests fail with them"}`);
+            return passes ? { ...found.profile, note: `${candidate.note ?? ""} Its numbers after practice: ${practiceNote(found)}.`.trim() } : candidate;
+        } catch (err: unknown) {
+            this.log(options, `  practice failed: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
+            return candidate;
+        }
+    }
+
+    private async passesTests(game: GameDefinition, profile: Profile, tests: RegressionTest[], options: TrainOptions): Promise<boolean> {
+        const player: Player = new Player(this.deps.openBrowser(), options.decider === Decider.RULES ? new RulesTeacher(profile) : this.deps.engine);
+        const results: TestResult[] = await runRegressionTests(game, profile, tests, (id: string): FailureWindow | undefined => this.deps.library.window(game.id, id), player);
+        return results.every((r: TestResult): boolean => r.pass);
+    }
+
+    /** The code of the page the game is played on, once its start has run: the page it was added by may only lead there. */
+    private async playedPageCode(game: GameDefinition, options: TrainOptions): Promise<Array<{ path: string; what: string }>> {
+        const browser: GameBrowser = this.deps.openBrowser();
+        try {
+            const request: OpenRequest = openRequest(game, this.customScript(game));
+            await browser.open({ ...request, adapters: [...new Set([...(request.adapters ?? []), Adapter.PROBE])] });
+            for (const s of inputSteps(game.start)) {
+                await browser.step(s);
+            }
+            const probe: ProbeResult = await browser.probe();
+            // The page reader's own list starts with a screenshot it takes: none is taken here.
+            return (await collectPageCode(probe, probe.url, options.workDir, this.deps.fetchText)).filter((f: { path: string }): boolean => !f.path.endsWith("screenshot.png"));
+        } finally {
+            await browser.close();
+        }
     }
 
     /**
@@ -1104,7 +1308,9 @@ export class Trainer {
         gameSeconds: number,
         label: string,
         noveltyAfterMs: number | undefined,
-        options: TrainOptions
+        options: TrainOptions,
+        /** Keeps every frame of its games (EpisodeResult.frames), for practice. */
+        frames: boolean = false
     ): Promise<Evaluation> {
         const cropDir: string = path.join(options.workDir, "novel");
         const one: (run: { seed: number; lag?: number }, index: number) => Promise<PlayResult> = async ({ seed, lag }: { seed: number; lag?: number }, index: number): Promise<PlayResult> => {
@@ -1116,9 +1322,11 @@ export class Trainer {
                     ...(index === 0 ? options.hooks?.play : {}),
                     onEpisodeEnd: (result: EpisodeResult): void => {
                         if (index === 0) {
-                            options.hooks?.play?.onEpisodeEnd?.(result);
+                            const { frames: _all, ...shown } = result;
+                            options.hooks?.play?.onEpisodeEnd?.(shown);
                         }
-                        options.hooks?.onEpisodeEnd?.(result, profile.version);
+                        const { frames: _kept, ...told } = result;
+                        options.hooks?.onEpisodeEnd?.(told, profile.version);
                     },
                 };
                 const result: PlayResult = await new Player(browser, this.deciderFor(profile, options, seed)).play({
@@ -1131,7 +1339,7 @@ export class Trainer {
                     ...this.customScript(game),
                     ...(index === 0 && options.recordDir ? { recordDir: options.recordDir } : {}),
                     screenshotDir: shotsDir,
-                    collect: { windowFrames: Math.max(WINDOW_FRAMES, Math.ceil(WINDOW_MS / pausedTickMs(profile))), ...(noveltyAfterMs !== undefined ? { noveltyAfterMs } : {}) },
+                    collect: { windowFrames: Math.max(WINDOW_FRAMES, Math.ceil(WINDOW_MS / pausedTickMs(profile))), ...(noveltyAfterMs !== undefined ? { noveltyAfterMs } : {}), ...(frames ? { frames } : {}) },
                     ...(options.signal ? { signal: options.signal } : {}),
                     hooks,
                 });
@@ -1334,7 +1542,9 @@ export class Trainer {
         trainedHorizonS: number | undefined,
         options: TrainOptions,
         /** The attempt before this one was cut off at its time limit (minutes): said in the prompt. */
-        ranOutOfTime?: number
+        ranOutOfTime?: number,
+        /** The numbers of the version it writes are practised before it plays: it names them. */
+        practised: boolean = false
     ): Promise<{ candidate: Profile; newTests: RegressionTest[] }> {
         const windows: Array<{ id: string; frames: number; seed?: number; unread?: number[] }> = this.listWindows(game, best);
         let repair: Array<{ test: RegressionTest; failedAt?: unknown }> | undefined;
@@ -1359,6 +1569,7 @@ export class Trainer {
                 ...(trainedHorizonS !== undefined && trainedHorizonS < gameSeconds ? { trainedHorizonS } : {}),
                 ...(options.note ? { userNote: options.note } : {}),
                 ...(ranOutOfTime !== undefined ? { ranOutOfTime } : {}),
+                ...(practised ? { practised } : {}),
             });
             writeFileSync(path.join(options.workDir, `tuner-prompt-${history.length}-${attempt + 1}.md`), prompt);
             const started: number = Date.now();

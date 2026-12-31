@@ -34,6 +34,11 @@ describe("opening a game", (): void => {
         expect(calls).toBe(2);
     });
 
+    it("asks once more when the browser lost its connection to the page's server", async (): Promise<void> => {
+        answers = [failed("page.goto: net::ERR_SOCKET_NOT_CONNECTED at https://game.test/"), { toolOutput: { url: "https://game.test/", title: "Game" } }];
+        await expect(client().open({ url: "https://game.test/", adapters: [] })).resolves.toMatchObject({ title: "Game" });
+    });
+
     it("gives up when it does not come then either, and at once when the page is not the trouble", async (): Promise<void> => {
         answers = [slow];
         await expect(client().open({ url: "https://game.test/", adapters: [] })).rejects.toThrow(/Timeout 45000ms/);

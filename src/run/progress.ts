@@ -221,6 +221,10 @@ export class ProgressTracker {
             this.stages[this.current].detail = "the trainer writes the rules as code";
         } else if ((m = /^measuring v(\d+)/.exec(text))) {
             this.enter(this.next("Measuring"), `v${m[1]} plays the training seeds`);
+        } else if ((m = /^practice: (.*)/.exec(text))) {
+            this.stages[this.current].detail = m[1];
+        } else if (/^iteration \d+: practising/.test(text)) {
+            this.stages[this.current].detail = "the numbers in the new rules are tried in a simulation of the game";
         } else if ((m = /^iteration (\d+)\/\d+: the tuner is reading the runs/.exec(text))) {
             const index: number = this.firstIteration + Number(m[1]) - 1;
             this.enter(index, "the trainer (an LLM) reads the games and writes a better version — usually 10–25 min");
@@ -240,6 +244,8 @@ export class ProgressTracker {
         } else if ((m = /^=> v(\d+) saved: ([\d.]+) beats ([\d.]+)/.exec(line))) {
             this.results.push(`v${m[1]} saved: ${m[2]} (was ${m[3]})`);
             this.iterationDone(`kept as v${m[1]}: ${m[2]}`);
+        } else if ((m = /^=> v(\d+) saved: practised numbers, ([\d.]+) against ([\d.]+)/.exec(line))) {
+            this.results.push(`v${m[1]} saved, its numbers found by practice: ${m[2]} (was ${m[3]})`);
         } else if ((m = /^=> not kept: ([\d.]+) does not beat ([\d.]+)/.exec(line))) {
             this.results.push(`not kept: ${m[1]} (best ${m[2]})`);
             this.iterationDone(`not better: ${m[1]}`);
