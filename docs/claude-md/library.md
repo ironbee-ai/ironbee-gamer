@@ -39,7 +39,7 @@ Two roots, one view: `builtInDir` (the package's `library/`, never written) and 
   refused while one is left from a removed game — it would take over its profiles and checkpoints.
 
 Dino's first versions (v1–v3) were converted from the research runs (`research/game-lab/tune/runs*`):
-every accepted tuning version with its analysis and results, and the continual-training version with its
+every accepted tuning version with its changes and results, and the continual-training version with its
 five regression tests and their three windows. The later versions, and the other games, were trained by
 this app (`ibgamer train`) and moved into `library/` with their windows and samples.
 

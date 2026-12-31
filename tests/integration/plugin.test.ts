@@ -107,6 +107,7 @@ describeLive("game tools in a DevTools daemon", (): void => {
             "partitioned.html",
             "menu.html",
             "title.html",
+            "late-button.html",
             "zone.html",
             "rng.html",
             "buffers.html",
@@ -924,6 +925,18 @@ describeLive("game tools in a DevTools daemon", (): void => {
         // Each character a key going down and up, which the step waits to reach the page: then Enter takes the name.
         expect((await client.step({ type: "Player 1", press: ["Enter"], advanceMs: 16 })).raw).toEqual({ screen: "playing", nick: "Player 1", keysDown: 9 });
     });
+
+    it("waits for a button its page does not show yet, on the frozen clock as on a running one: a start's fixed waits may be too short", async (): Promise<void> => {
+        for (const freezeClock of [true, false]) {
+            await client.open({ url: `${url}late-button.html`, adapters: [], read: "window.started", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c", freezeClock });
+            // In play a button that is not shown is not waited for.
+            expect((await client.step({ clickOn: "#start", ifShown: true, advanceMs: 16 })).raw).toBe(0);
+            expect((await client.step({ clickOn: "#start", advanceMs: 16 })).raw).toBe(1);
+        }
+        // What the page's own code threw while it was waited for is said: it may be why the button never came.
+        await client.open({ url: `${url}late-button.html?broken`, adapters: [], read: "window.started", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c", freezeClock: true });
+        await expect(client.step({ clickOn: "#start", advanceMs: 16 })).rejects.toThrow(/nothing to click: #start is not shown on the page \(its own code threw: .*no level/);
+    }, 60_000);
 
     it("types the text a page expression gives — the seed's own, on a seeded page — and nothing for anything else", async (): Promise<void> => {
         const typed = async (seed: number | undefined, typeFrom: string): Promise<unknown> => {

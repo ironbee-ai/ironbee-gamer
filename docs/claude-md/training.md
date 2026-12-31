@@ -193,8 +193,8 @@ failure window), and training stops once the best version's mean reaches it.
 3. **Tune**: the tune prompt carries the best version and its evidence (last 25 decisions per episode,
    ~6 samples, its setbacks with what led to them, extractor errors and invalid answers each with the first error, end-screen paths, novel sprites with crops), the
    latest rejected candidate and why it was not kept, the history, the windows and the existing tests.
-   The reply (`analysis, instructions,
-   extractor, actions, decideOn, tickMs, maxHoldMs, askWhen, setbackWhen, newTests`) must validate and compile (its
+   The reply (`instructions,
+   extractor, actions, decideOn, tickMs, maxHoldMs, askWhen, setbackWhen, newTests, changes`) must validate and compile (its
    tickMs rounded and clamped as the setup's: a 40.4 or a 16 is no reason to fail an iteration — a candidate that
    names none takes the best's, as it is played with the clock paused, so one kept from a 16 ms version says 32; the
    prompts give the floor and why); every
@@ -206,7 +206,7 @@ failure window), and training stops once the best version's mean reaches it.
    that failed only because no decision came.
 4. **Accept** only if the candidate's mean beats the best's on the same seeds (a candidate is drafted —
    and its games reported — under the number it would be saved as, after every version there is): saved
-   with `tests = best.tests + newTests`, `results`, `parent`, `note = analysis`. Two failed or rejected
+   with `tests = best.tests + newTests`, `results`, `parent`, `note = changes`. Two failed or rejected
    iterations in a row stop training — unless the person wrote notes for the trainer: then every iteration asked for is
    tried (what they ask for often takes more than two tries to score higher).
 
@@ -258,9 +258,15 @@ of time (30 min)".
 **A request Claude declines** (`TrainerRefusedError`): its provider's safety check can stop an answer, before any of it
 or part way. It is told by the events the CLI itself sends (`refusedIn`: the stop reason `refusal`, the CLI's own
 `model_refusal…` notice), never by words in a reply or in a file it read; an answer that still holds its JSON object
-counts as one (another model may have given it). A training stops there: the next round would ask for the same again.
+counts as one (another model may have given it). It is asked once more,
+word for word: the check does not judge the same words the same way every time (one declined on 2026-12-31 was answered twice
+after). Declined again, a training stops there.
 The best version stays, the log says "the trainer refused: …", the rounds left are skipped, and the game's page says
-that it is not a fault of the game or of Gamer. Nothing is reworded to get past it.
+that it is not a fault of the game or of Gamer; what the check took the request for is named after it, when the CLI
+says (`api_refusal_category`). No declined request is reworded to be asked again. The two seen (2026-12-30 and 31) were
+both the tuner's; the one whose category was kept was `reasoning_extraction`: a request taken for one for the model's own thinking, by a reply field named
+`analysis` ("what went wrong…") and a list of questions to study. Anthropic's advice for that category is to ask for a short
+summary of what was done instead, which is all that was ever used: the reply's `changes` is a release note of the version.
 
 As the Codex CLI (src/train/codex.ts): `codex exec --skip-git-repo-check --ephemeral --ignore-user-config
 --ignore-rules --sandbox read-only --color never -o <file> [-m <model>] [-c model_reasoning_effort="<effort>"] -`, prompt on stdin, cwd = the work dir,

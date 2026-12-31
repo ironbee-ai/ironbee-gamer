@@ -142,12 +142,13 @@ export class TrainerSilentError extends TrainerError {
 }
 
 /**
- * The model declined to answer: its provider's safety check stopped the reply. The same request asked again was declined
- * again (seen 2026-12-31), so nobody asks twice: what was being trained stays as it was.
+ * The model declined to answer: its provider's safety check stopped the reply, twice (`askClaude` asks once more). What was
+ * being trained stays as it was.
  */
 export class TrainerRefusedError extends TrainerError {
-    constructor(message: string = "Claude refused this request: its own safety check stopped the answer") {
-        super(message);
+    /** `category`: what the check took the request for, in its provider's word, when the CLI says. */
+    constructor(message: string = "Claude refused this request: its own safety check stopped the answer", category?: string) {
+        super(category ? `${message} (${category})` : message);
         this.name = "TrainerRefusedError";
     }
 }
@@ -247,6 +248,24 @@ export function refusedIn(stream: string): boolean {
             return false;
         }
     });
+}
+
+/** What the provider's check took a declined request for (`api_refusal_category` of the CLI's own notice), when it says. */
+export function refusalCategory(stream: string): string | undefined {
+    for (const line of stream.split("\n")) {
+        if (!line.includes("api_refusal_category")) {
+            continue;
+        }
+        try {
+            const event: { type?: unknown; api_refusal_category?: unknown } = JSON.parse(line) as typeof event;
+            if (event.type === "system" && typeof event.api_refusal_category === "string" && /^[\w -]{1,60}$/.test(event.api_refusal_category)) {
+                return event.api_refusal_category.replace(/_/g, " ");
+            }
+        } catch {
+            // not an event
+        }
+    }
+    return undefined;
 }
 
 /** The reply holds the object asked for: one declined part way, or explained in words, does not. */
@@ -354,13 +373,15 @@ export function claudeModelFor(command: string, alias: string, timeoutMs: number
 
 /**
  * Asks the CLI, in `workDir`; returns its final text. `onModel`: told the model the call ran with, when the CLI says. A
- * call whose connection died (its stream silent) is asked once more: it had answered nothing.
+ * call whose connection died (its stream silent) is asked once more: it had answered nothing. So is a declined one: the
+ * check does not judge the same words the same way every time (a tuning declined on 2026-12-31 was answered word for word
+ * the same twice after). Declined twice, it is not asked again.
  */
 export async function askClaude(trainer: TrainerModel, prompt: string, workDir: string, signal?: AbortSignal, onModel?: (model: string) => void): Promise<string> {
     try {
         return await askClaudeOnce(trainer, prompt, workDir, signal, onModel);
     } catch (err: unknown) {
-        if (!(err instanceof TrainerSilentError) || signal?.aborted) {
+        if (!(err instanceof TrainerSilentError || err instanceof TrainerRefusedError) || signal?.aborted) {
             throw err;
         }
         return askClaudeOnce(trainer, prompt, workDir, signal, onModel);
@@ -414,7 +435,7 @@ function askClaudeOnce(trainer: TrainerModel, prompt: string, workDir: string, s
                 const ended: boolean = !err || typeof (err as Error & { code?: unknown }).code === "number";
                 const refused: boolean = ended && refusedIn(stdout ?? "");
                 if (err && refused) {
-                    reject(new TrainerRefusedError());
+                    reject(new TrainerRefusedError(undefined, refusalCategory(stdout ?? "")));
                     return;
                 }
                 if (err) {
@@ -425,12 +446,12 @@ function askClaudeOnce(trainer: TrainerModel, prompt: string, workDir: string, s
                     const reply: string = finalReply(stdout);
                     // Another model may have answered in its place: that answer counts.
                     if (refused && !holdsObject(reply)) {
-                        reject(new TrainerRefusedError());
+                        reject(new TrainerRefusedError(undefined, refusalCategory(stdout ?? "")));
                         return;
                     }
                     resolve(reply);
                 } catch (e: unknown) {
-                    reject(refused ? new TrainerRefusedError() : e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
+                    reject(refused ? new TrainerRefusedError(undefined, refusalCategory(stdout ?? "")) : e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
                 }
             }
         );

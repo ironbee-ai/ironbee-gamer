@@ -866,6 +866,7 @@ export class OpenGame implements Tool {
         state.clickBox = undefined;
         state.clickBoxDoc = undefined;
         state.animationClock = animations;
+        state.frozen = freeze;
 
         let response: Response | null;
         // The first error the page's own code threw as it booted: reported, not thrown (the boot ran on).

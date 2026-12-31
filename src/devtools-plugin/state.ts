@@ -62,6 +62,8 @@ export interface GamePageState {
     clickBox?: { x: number; y: number; width: number; height: number };
     /** The document the click target's box was measured in (page/inputs.ts's id): another one measures it again. */
     clickBoxDoc?: string;
+    /** The page's clock is frozen: only the steps' game time moves it (false: it runs by itself). */
+    frozen?: boolean;
     /** The page's CSS animations follow game time (page/animations.ts). */
     animationClock?: boolean;
     /** The DevTools session that holds the page's animation timeline still (kept open: closing it would let it go). */

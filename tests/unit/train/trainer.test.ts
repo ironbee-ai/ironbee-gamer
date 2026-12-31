@@ -349,6 +349,9 @@ describe("Trainer", (): void => {
         }).train({ gameId: "fake-runner", iterations: 4, note: "explore first", workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
         expect(result.savedVersions).toEqual([]);
         expect(prompts).toHaveLength(4);
+        // It asks for a release note of the version, not for the model's own thinking (that was declined at times).
+        expect(prompts[0]).toContain('"changes": "<release note');
+        expect(prompts[0]).not.toMatch(/"analysis"|your analysis/i);
         expect(log.some((l: string): boolean => /training stops here/.test(l))).toBe(false);
     });
 

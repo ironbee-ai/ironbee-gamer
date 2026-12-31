@@ -291,6 +291,12 @@ function setbackWhenOf(value: unknown): string | undefined {
     }
 }
 
+/** What a tuned version changed, as the tuner says it: `changes`, or `analysis`, its name until 2026-12-31 (a reply may still use it). */
+function changesOf(reply: Record<string, unknown>): string {
+    const said: unknown = reply.changes ?? reply.analysis;
+    return typeof said === "string" ? said.trim() : "";
+}
+
 function slug(key: string): string {
     return key.replace(/[^\w.-]+/g, "_").slice(0, 100);
 }
@@ -628,7 +634,7 @@ export class Trainer {
                     stopped = true;
                     break;
                 }
-                // Declined: the next round would ask for the same again, and be declined again.
+                // Declined twice (askClaude asked once more): the next round would ask for much the same.
                 if (err instanceof TrainerRefusedError) {
                     this.log(options, `  the trainer refused: ${err.message}. No new version was written, v${best.version} stays: training stops here`);
                     history.push({ mean: null, note: `the trainer refused: ${err.message}` });
@@ -1583,7 +1589,7 @@ export class Trainer {
             // Kept beside its prompt: a reply that does not parse can be read afterwards.
             writeFileSync(path.join(options.workDir, `tuner-reply-${history.length}-${attempt + 1}.txt`), text);
             const reply: Record<string, unknown> = parseJsonObject(text);
-            this.log(options, `  tuner (${Math.round((Date.now() - started) / 1000)} s): ${String(reply.analysis ?? "").slice(0, 600)}`);
+            this.log(options, `  tuner (${Math.round((Date.now() - started) / 1000)} s): ${changesOf(reply).slice(0, 600)}`);
             const candidate: Profile = this.candidateFrom(reply, best, options);
             // A test that needs a choice asks what decides while training: the engine, or the candidate's own teacher — without
             // the latency real time trains for: the tests replay saved frames offline, where a late answer only waits.
@@ -1630,7 +1636,7 @@ export class Trainer {
                 createdAt: new Date().toISOString(),
                 parent: best.version,
                 origin: "tuner",
-                ...(typeof reply.analysis === "string" && reply.analysis.trim() ? { note: reply.analysis } : {}),
+                ...(changesOf(reply) ? { note: changesOf(reply) } : {}),
                 extractor: reply.extractor,
                 instructions: reply.instructions,
                 actions: reply.actions,

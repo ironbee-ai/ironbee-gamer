@@ -289,7 +289,7 @@ export interface Profile {
     parent?: number;
     /** Who made it: `setup`, `tuner`, `import`, `research`, `manual`. */
     origin: string;
-    /** Why: the tuner's analysis, a note. */
+    /** Why: what the tuner says it changed, a note. */
     note?: string;
     /** `function extract(raw, memory, info) { … }`: the raw input to the state (`info.lagMs`: how late the decision acts). */
     extractor: string;
