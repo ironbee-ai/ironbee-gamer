@@ -6,6 +6,7 @@ import { bestOf, faults, gain, plural, score, standing, testOf, times, type Stan
 import { href } from "@/lib/route";
 import { play, stop, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { Cover } from "@/parts/cover";
 
 /** The colour says how the game stands: red serious faults, orange smaller ones, green trained, grey not trained yet. */
 const TINT: Record<Standing, string> = { serious: "tint-serious", medium: "tint-medium", good: "tint-good", new: "tint-new" };
@@ -24,7 +25,7 @@ export function GameCard({ g }: { g: Game }) {
                 </Button>
             </div>
             <div className="relative aspect-[16/10]">
-                <img src={coverOf(g.id)} alt="" loading="lazy" decoding="async" className="pic size-full bg-black/40" />
+                <Cover src={coverOf(g.id)} alt="" loading="lazy" decoding="async" className="pic size-full bg-black/40" />
                 <span className={cn("absolute bottom-2 left-1/2 flex items-center gap-1.5 -translate-x-1/2 rounded-sm px-1.5 py-0.5 text-xs font-medium whitespace-nowrap", state === "new" ? "bg-black text-white" : "bg-white text-black ring-1 ring-black/25")}>{on ? <><Spinner className="size-3 text-current" />Running now</> : n ? plural(n, "fault") : state === "good" ? "Trained" : g.activeVersion ? "Not trained" : "New"}</span>
             </div>
             <div className="flex flex-col gap-0.5 text-center text-[0.82rem] tabular-nums">

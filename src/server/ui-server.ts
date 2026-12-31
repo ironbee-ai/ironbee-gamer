@@ -94,8 +94,10 @@ const STATIC_TYPES: Record<string, string> = {
 };
 const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpeg": "image/jpeg", ".jpg": "image/jpeg" };
 const FILM_TYPES: string[] = [".mp4", ".webm"];
-/** A game's picture for its card and for the top of the page, the first there is: made for it, else its end screen. */
-const COVERS: string[] = ["cover.jpg", "thumbnail.png", "samples/screenshot.png"];
+/** The look at a game's page when it was added: its picture until a play leaves one. */
+const PAGE_PICTURE: string = "page.png";
+/** A game's picture for its card and for the top of the page, the first there is: made for it, its end screen, its page. */
+const COVERS: string[] = ["cover.jpg", "thumbnail.png", "samples/screenshot.png", PAGE_PICTURE];
 const WIDE_COVERS: string[] = ["wide.jpg", ...COVERS];
 /** The live view's frame rate: a game moves every frame. */
 const LIVE_VIEW_MAX_FPS: number = 25;
@@ -1578,6 +1580,9 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                 // An Android game added in the wizard brings the APK it uploaded: copied into the game's folder as <id>.apk.
                 const apkUpload: string | undefined = typeof body.apkUpload === "string" && /^[0-9a-f-]{36}$/.test(body.apkUpload) ? body.apkUpload : undefined;
                 delete body.apkUpload;
+                // The picture taken when its page was looked at.
+                const probePicture: string | undefined = typeof body.probePicture === "string" && /^[\w.-]+\.png$/.test(body.probePicture) ? join(config.runsDir, "probes", body.probePicture) : undefined;
+                delete body.probePicture;
                 const uploaded: string | undefined = apkUpload ? join(config.runsDir, "apks", `${apkUpload}.apk`) : undefined;
                 if (apkUpload && !existsSync(uploaded as string)) {
                     sendJson(res, 400, { error: "the APK uploaded for this game is gone: choose it again" });
@@ -1614,6 +1619,9 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                         return;
                     }
                     throw err;
+                }
+                if (probePicture && existsSync(probePicture)) {
+                    copyFileSync(probePicture, join(library.userDirFor(id), PAGE_PICTURE));
                 }
                 hub.broadcast({ type: "library" });
                 sendJson(res, 201, gameDetail(game.id));

@@ -10,6 +10,7 @@ import { doing, set, stop, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
 import { Since } from "@/parts/working";
+import { Cover } from "@/parts/cover";
 
 const NAV: { page: Route["page"]; name: string; icon: typeof HouseIcon }[] = [
     { page: "home", name: "Home", icon: HouseIcon },
@@ -38,7 +39,7 @@ function NowRunning() {
     return (
         <div className="flex flex-col gap-3 rounded-md bg-black/45 p-3 ring-1 ring-border">
             <a href={href({ page: "game", id: run.gameId })} className="flex items-center gap-3 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring">
-                <img src={coverOf(run.gameId)} alt="" className="pic size-10" />
+                <Cover src={coverOf(run.gameId)} alt="" className="pic size-10" />
                 <span className="flex min-w-0 flex-1 flex-col"><span className="flex items-center gap-1.5 text-xs text-muted-foreground"><Spinner className="size-3" />{doing[run.kind]}<Since since={run.startedAt} className="ml-auto" /></span><span className="truncate text-sm font-medium">{run.gameName}</span></span>
             </a>
             {part >= 0 && <Progress value={part} className={cn(run.kind !== "play" && "running")} aria-label={`${doing[run.kind]} ${run.gameName}`} />}
@@ -75,7 +76,7 @@ function AppSidebar() {
                         <SidebarMenu className="gap-0.5">
                             {recent.map((g) => (
                                 <SidebarMenuItem key={g.id}>
-                                    <SidebarMenuButton isActive={route.page === "game" && route.id === g.id} className="h-11 gap-3 px-3" render={<a href={href({ page: "game", id: g.id })} />}><img src={coverOf(g.id)} alt="" className="pic size-7" /><span>{g.name}</span></SidebarMenuButton>
+                                    <SidebarMenuButton isActive={route.page === "game" && route.id === g.id} className="h-11 gap-3 px-3" render={<a href={href({ page: "game", id: g.id })} />}><Cover src={coverOf(g.id)} alt="" className="pic size-7" /><span>{g.name}</span></SidebarMenuButton>
                                 </SidebarMenuItem>
                             ))}
                         </SidebarMenu>

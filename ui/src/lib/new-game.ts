@@ -67,7 +67,7 @@ export interface Draft {
 export const EMPTY: Draft = { url: "", name: "", id: "", goal: "", start: "none", key: "Space", click: null, loading: "2", scoring: "state", expression: "", label: "points", seconds: "60", engine: "laya", trainNow: true, rounds: "3", live: false, note: "" };
 
 /** The definition saved. `found`: the start the trainer found in the code, kept as it is while no other was chosen. */
-export function definitionOf(d: Draft, from: { probe: Probe | null; reader: Reader | null; apk: Apk | null; found: Input[] | null }): Record<string, unknown> {
+export function definitionOf(d: Draft, from: { probe: Probe | null; reader: Reader | null; apk: Apk | null; found: Input[] | null; picture?: string }): Record<string, unknown> {
     const seconds: number = Number(d.seconds) || 60;
     const label: string = d.label.trim() || "points";
     const shared: Record<string, unknown> = { id: d.id.trim(), name: d.name.trim(), goal: d.goal.trim(), budgets: { gameSeconds: seconds, episodes: 1, trainSeconds: seconds }, preferredEngine: d.engine };
@@ -85,6 +85,8 @@ export function definitionOf(d: Draft, from: { probe: Probe | null; reader: Read
     const target = probe && targetOf(probe);
     return {
         ...shared, url: reader?.url ?? d.url.trim(),
+        // The look at the page is the game's picture until a play leaves one (the server takes it out of the definition).
+        ...(from.picture ? { probePicture: from.picture.replace(/\?.*$/, "").split("/").pop() } : {}),
         perception: reader ? { adapter: reader.adapter, read: reader.read, format: reader.format } : { adapter: probe!.suggested },
         ...(probe?.viewport ? { viewport: { width: probe.viewport.width, height: probe.viewport.height } } : {}),
         ...(target?.selector ? { clickTarget: target.selector } : {}),

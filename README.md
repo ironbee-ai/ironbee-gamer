@@ -194,7 +194,7 @@ are the only hand-written part, and Breakout's was made in the UI too. How each 
 The library has two roots that act as one:
 
 - **Built-in** (`library/`, shipped with the package): the researched games, with their whole
-  training history (every version, the tuner's analysis, the regression tests and the windows the
+  training history (every version, what the tuner changed, the regression tests and the windows the
   tests replay).
 - **Yours** (`~/.ibgamer/library`, or `IBGAMER_LIBRARY_DIR`): games you add, and every version
   training makes. A trained built-in game gets its new versions here, beside the shipped ones.
@@ -241,7 +241,8 @@ read with `HF_TOKEN`, else the token `hf auth login` keeps.
 In the UI, press **Add game**. A guided dialog takes the address of a playable game, or an Android game's APK
 file (played on the emulator: [docs/claude-md/android.md](docs/claude-md/android.md)), in four steps:
 
-1. **Page.** The page is opened and looked at. The verdict says what draws the game and how it
+1. **Page.** Type the game's address and press **Next**: the page is opened and looked at, and the dialog goes on by itself
+   once it can (**Open it** does the same, but stays on this step so that you see what was found). The verdict says what draws the game and how it
    will be read: a 2D canvas, Phaser, PixiJS, Cocos or Three.js by a generic adapter (a Three.js game by
    its 3D scene: the objects nearest the camera, where each shows, and the page's text over it). Any other canvas
    (WebGL from another engine, a bundled one) can be read by its pixels — a small colour grid
@@ -250,8 +251,8 @@ file (played on the emulator: [docs/claude-md/android.md](docs/claude-md/android
    and writes one expression that returns the game's own state, which is checked on the page. A game
    that opens its state only with an option in its address (`?test`) is added with that address. It
    takes a few minutes, and it works for any game whose state JavaScript can reach. Meanwhile the
-   dialog shows the step it is on and its time so far; you can go on to the other steps, and **Add
-   the game** waits for it (or **Stop** lets go of it). When the code cannot be read, the dialog says
+   dialog shows the step it is on and its time so far; you can go on to the other steps and
+   press **Add the game**: the game is then added by itself when the reading ends (or **Stop** lets go of it). When the code cannot be read, the dialog says
    why, and how the game is read instead.
 2. **Start.** It starts by itself, on a key, or on a click you place on the page's screenshot. A game with more on its
    way in (a title, "New game", an episode and a difficulty, a nickname, a loading screen) needs nothing more: the first

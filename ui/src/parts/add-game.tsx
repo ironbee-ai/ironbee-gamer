@@ -42,6 +42,8 @@ function Wizard({ close }: { close: () => void }) {
     const [note, setNote] = useState("");
     const [problem, setProblem] = useState("");
     const [saving, setSaving] = useState(false);
+    /** Next, or Add the game, was pressed before the game was read: it is done by itself once it is. */
+    const [onward, setOnward] = useState(false);
     const [, redraw] = useState(0);
     /** Counts the looks and the readers: what an earlier one answers is left unread. */
     const look = useRef(0), job = useRef(0);
@@ -166,7 +168,7 @@ function Wizard({ close }: { close: () => void }) {
     /** What a step still waits for, or refuses; empty: it can go on. */
     const missing = (n: number): string => {
         if (n === 0) {
-            return apk ? "" : looking ? "It is being read." : !probe ? "Open the page first, or choose an APK." : verdictOf(probe).ok || reader ? "" : reading ? "The trainer is reading the game's code." : "The game's code has to be read first.";
+            return apk ? "" : looking ? "It is being read." : !probe ? d.url.trim() ? "Next opens the page and looks at it." : "Enter the address of the game, or choose an APK." : verdictOf(probe).ok || reader ? "" : reading ? "The trainer is reading the game's code." : "The game's code has to be read first.";
         }
         if (n === 1) {
             return apk ? "" : !between(d.loading || "0", 0, 20, false) ? "Loading time must be from 0 to 20 seconds." : d.start === "click" && !target ? "Nothing on this page takes a click. Choose a key, or that it starts by itself." : d.start === "click" && !d.click ? "Click the picture where the game is started." : "";
@@ -175,7 +177,7 @@ function Wizard({ close }: { close: () => void }) {
             const empty: string[] = [...(d.name.trim() ? [] : ["a name"]), ...(d.id.trim() ? [] : ["an id"])];
             return d.id.trim() && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(d.id.trim()) ? "The id takes lowercase letters, digits and dashes." : !between(d.seconds, 5, 600, true) ? "Seconds must be a whole number from 5 to 600." : d.scoring === "expression" && !d.expression.trim() ? "Write the expression, or let the trainer read the score." : empty.length ? `It still needs ${empty.join(", ")}.` : "";
         }
-        return reading ? "The trainer is still reading the game's code. Step 1 shows how far it is." : d.trainNow && busy ? "Something is running now. Turn off training now, or wait for its end." : d.trainNow && !between(d.rounds, 1, 20, true) ? "Rounds must be a whole number from 1 to 20." : d.trainNow ? trainRefusal(status, d.engine, d.live && d.engine !== "jev") : "";
+        return d.trainNow && busy ? "Something is running now. Turn off training now, or wait for its end." : d.trainNow && !between(d.rounds, 1, 20, true) ? "Rounds must be a whole number from 1 to 20." : d.trainNow ? trainRefusal(status, d.engine, d.live && d.engine !== "jev") : "";
     };
     const waits: string = missing(step);
     const move = (by: number): void => { setProblem(""); setStep((n) => (apk && n + by === 1 ? n + 2 * by : n + by)); };
@@ -185,7 +187,7 @@ function Wizard({ close }: { close: () => void }) {
         setSaving(true);
         const id: string = d.id.trim();
         try {
-            await api("POST", "/api/games", definitionOf(d, { probe, reader, apk, found }));
+            await api("POST", "/api/games", definitionOf(d, { probe, reader, apk, found, picture }));
             await loadGames();
         } catch (e) {
             setProblem(words(e));
@@ -198,24 +200,48 @@ function Wizard({ close }: { close: () => void }) {
         if (d.trainNow) { void train({ gameId: id, engine: d.engine, iterations: Number(d.rounds), live: d.live && d.engine !== "jev", note: d.note.trim() || undefined }); }
     };
 
+    /** Whether what the pressed button waits for is under way: the look at the page, or the reading of the code. */
+    const working: boolean = step === 0 ? Boolean(looking) || (waits !== "" && reading !== null) : step === 3 && reading !== null;
+    const next = (): void => {
+        if (!waits) { move(1); return; }
+        setOnward(true);
+        if (!working) { void open(); }
+    };
+    const add = (): void => { if (working) { setOnward(true); } else { void save(); } };
+    useEffect(() => {
+        if (!onward || working) { return; }
+        setOnward(false);
+        if (waits) { return; }
+        // A code that could not be read is said first: the game is then added only when the button is pressed again.
+        if (step === 0) { move(1); } else if (step === 3 && reader) { void save(); }
+    }, [onward, working, waits, step, reader]);
+
     const at: Point | null = d.click;
     const verdict = probe && verdictOf(probe);
     /** What reading the code came to, in words; how the game is read without it, said wherever it matters. */
     const less: string = !unread || reader ? "" : `The game's code is not read: ${unread.replace(/\.$/, "")}. ${verdict?.ok ? `The game is read ${probe?.suggested === "pixels" ? "by its pixels" : "as it is drawn"} instead, which is less exact.` : "This game cannot be read without it."}`;
+    /** What to do while the code is read, on the step that is shown. */
+    const meanwhile: string = step === 3 ? (onward ? "The game is added by itself when this is done. Keep this window open." : "You do not have to wait: press Add the game, and it is added by itself when this is done.") : step > 0 || verdict?.ok ? "You do not have to wait: go on with the steps." : "This game cannot be read without it, so Next waits for it.";
+    const codeBox = <div className="flex items-start gap-4 rounded-md border p-4">
+        {reading && <Spinner className="mt-0.5" />}
+        <div className="flex flex-1 flex-col gap-1 text-sm">
+            <p className="font-medium">{reading ? "Reading the game's code, a few minutes" : reader ? "The game's code is read" : "The game's code is not read"}</p>
+            <p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}.` : reader ? "It knows where things are, the score and the end of a game." : less}</p>
+            {reading && <p>{meanwhile}</p>}
+        </div>
+        <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read(d.url.trim(), probe))}>{reading ? "Stop" : reader ? "Read again" : "Try again"}</Button>
+    </div>;
     return (
-        <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 0 && !probe && !apk) { void open(); } else if (!waits) { if (step === 3) { void save(); } else { move(1); } } }}>
+        <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 0 && !probe && !apk) { void open(); } else if (!waits) { if (step === 3) { add(); } else { move(1); } } }}>
             <ol className="grid grid-cols-4 gap-2 text-[0.8rem]">{STEPS.map((name, n) => <li key={name} aria-current={n === step ? "step" : undefined} className={cn("border-t-2 pt-2 text-muted-foreground", n <= step && "border-primary text-foreground")}>{n + 1}. {name}</li>)}</ol>
             {step === 0 && <FieldGroup className="gap-4">
-                <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={!d.url.trim()} busy={Boolean(looking) && !apk} onClick={() => void open()}>Open it</Button></div></Field>
+                <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={!d.url.trim() || Boolean(looking)} busy={Boolean(looking) && !onward} onClick={() => void open()}>Open it</Button></div></Field>
                 {!probe && <Field><FieldLabel htmlFor="apk">Or an Android game</FieldLabel><Input id="apk" type="file" accept=".apk,application/vnd.android.package-archive" onChange={(e) => void upload(e.target.files?.[0])} /><FieldDescription>Its APK file. It is played on the emulator.</FieldDescription></Field>}
                 {looking && <Loading className="justify-start">{looking}</Loading>}
                 {verdict && (verdict.ok || !(reading || reader)) && <p className={cn("text-sm leading-relaxed", verdict.ok ? "text-foreground" : "text-destructive")}>{verdict.text}</p>}
                 {verdict && !verdict.ok && (reading || reader) && <p className="text-sm leading-relaxed">{reader ? "It is read by its own code." : "Nothing is drawn on a canvas here. The game's own code is being looked at."}</p>}
                 {apk && <p className="text-sm leading-relaxed">An Android game: {apk.label || apk.package}. It is read by {apk.unity ? "its own objects" : "its screen"}, and the trainer finds the way in when it is first trained.{!apk.runsHere && <span className="text-destructive"> It is built for {apk.abis.join(", ")}, not {apk.abi}: the emulator may not run it.</span>}</p>}
-                {probe && <div className="flex items-start gap-4 rounded-md border p-4">
-                    {reading && <Spinner className="mt-0.5" />}<div className="flex flex-1 flex-col gap-1 text-sm"><p className="font-medium">{reading ? "Reading the game's code" : reader ? "The game's code is read" : "The game's code is not read"}</p><p className="text-muted-foreground">{reading ? `${reading.phase ? reading.phase.charAt(0).toUpperCase() + reading.phase.slice(1) : "Starting"}, ${clock((Date.now() - reading.since) / 1000)}. You can go on meanwhile.` : reader ? "It knows where things are, the score and the end of a game." : less}</p></div>
-                    <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read(d.url.trim(), probe))}>{reading ? "Stop" : reader ? "Read again" : "Try again"}</Button>
-                </div>}
+                {probe && codeBox}
             </FieldGroup>}
             {step === 1 && <FieldGroup className="gap-4">
                 <Radios label="What begins the game" value={d.start} onChange={(start) => chooseStart({ start })} items={[{ value: "none", label: "It starts by itself" }, { value: "key", label: "Press a key" }, { value: "click", label: "Click on the game", note: "pick the place on the picture", off: !target }]} />
@@ -252,13 +278,14 @@ function Wizard({ close }: { close: () => void }) {
                     </div>
                 </>}
             </FieldGroup>}
+            {step > 0 && reading && codeBox}
             {step > 0 && less && <p role="status" className="text-sm leading-relaxed">{less}</p>}
             {note && <p className="text-sm leading-relaxed text-muted-foreground">{note}</p>}
             {problem && <p role="alert" className="text-sm leading-relaxed text-destructive">{problem}</p>}
             <div className="flex items-center gap-3 border-t pt-4">
                 <p className="flex-1 text-[0.8rem] text-muted-foreground" role="status">{waits}</p>
-                {step > 0 && <Button type="button" variant="ghost" onClick={() => move(-1)}>Back</Button>}
-                {step < 3 ? <Button key="next" type="button" disabled={Boolean(waits)} onClick={() => move(1)}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits)} busy={saving}>Add the game</Button>}
+                {step > 0 && <Button type="button" variant="ghost" onClick={() => { setOnward(false); move(-1); }}>Back</Button>}
+                {step < 3 ? <Button key="next" type="button" disabled={Boolean(waits) && !(step === 0 && (working || (!probe && d.url.trim() !== "")))} busy={onward} onClick={next}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits)} busy={saving || onward}>Add the game</Button>}
             </div>
         </form>
     );
