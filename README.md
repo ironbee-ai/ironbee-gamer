@@ -415,6 +415,9 @@ of the trainer is cut off after 30 minutes (`IBGAMER_TRAINER_TIMEOUT_MINUTES`) a
 told its limit in every prompt, and a tuning that ran out of time tells the next attempt so; a lower effort answers
 sooner.
 
+Claude's own safety check can stop an answer now and then. The training then ends there and says so, and the version
+you had plays on as before.
+
 Either way the CLI gets none of this app's keys, writes nothing and saves no session. The difference in what
 they can read matters because a prompt carries text the game's page drew: with Codex, a page could talk the
 trainer into repeating a file of yours in the rules it writes. The choice is kept in `~/.ibgamer/settings.json`,

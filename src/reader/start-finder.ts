@@ -19,7 +19,7 @@ import { openRequest } from "../game/open";
 import { GameDefinition, InputStep } from "../game/types";
 import { validateGame } from "../game/validate";
 import { inputSteps } from "../play/rounds";
-import { parseJsonObject, TrainerError } from "../train/claude";
+import { parseJsonObject, TrainerError, TrainerRefusedError } from "../train/claude";
 
 import { mkdirSync, writeFileSync } from "fs";
 import path from "path";
@@ -314,7 +314,7 @@ export class StartFinder {
                         verdict = verdictOf(await this.deps.ask(prompt, workDir, options.signal), game);
                     } catch (err: unknown) {
                         // One more ask with what was wrong with the reply; a second wrong reply ends the search.
-                        if (!(err instanceof TrainerError) || problem?.startsWith("the reply")) {
+                        if (!(err instanceof TrainerError) || err instanceof TrainerRefusedError || problem?.startsWith("the reply")) {
                             throw err;
                         }
                         problem = `the reply ${err.message}`;

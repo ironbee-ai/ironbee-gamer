@@ -36,7 +36,7 @@ import { RandomPlayer, RulesTeacher } from "../distill/teacher";
 import { DecisionLog } from "../run/decision-log";
 import { customScriptOf } from "../run/play";
 import { TeacherWriter } from "./teacher-writer";
-import { parseJsonObject, TrainerError, TrainerModel, TrainerTimeoutError } from "./claude";
+import { parseJsonObject, TrainerError, TrainerModel, TrainerRefusedError, TrainerTimeoutError } from "./claude";
 import { Ground, makeGround, practiceNote, practise, SearchResult } from "./practice";
 import { RealtimeTraining, setbackPrompt, setupPrompt, ShownSetback, TuneEvidence, tunePrompt } from "./prompts";
 import { runRegressionTests, TestResult } from "./regression";
@@ -626,6 +626,12 @@ export class Trainer {
             } catch (err: unknown) {
                 if (options.signal?.aborted) {
                     stopped = true;
+                    break;
+                }
+                // Declined: the next round would ask for the same again, and be declined again.
+                if (err instanceof TrainerRefusedError) {
+                    this.log(options, `  the trainer refused: ${err.message}. No new version was written, v${best.version} stays: training stops here`);
+                    history.push({ mean: null, note: `the trainer refused: ${err.message}` });
                     break;
                 }
                 // An engine that failed while the regression tests played (an outage) is not the tuner's failure.

@@ -260,6 +260,10 @@ export class ProgressTracker {
         } else if ((m = /^=> not kept: ([\d.]+) beats [\d.]+ on the training seeds, but on seeds it is never shown it plays ([\d.]+) against ([\d.]+)/.exec(line))) {
             this.results.push(`not kept: ${m[1]}, but ${m[2]} on unseen seeds (best ${m[3]})`);
             this.iterationDone(`not kept: worse on unseen seeds (${m[2]})`);
+        } else if ((m = /^the trainer refused: ([^.]*)\./.exec(line))) {
+            this.results.push(`no version: ${m[1]}`);
+            this.iterationDone("Claude refused to write it");
+            this.skipRest("stopped: Claude refused");
         } else if ((m = /^the tuner failed: (.*)/.exec(line))) {
             // Cut off at its time limit, it wrote nothing: said as that, not as a failure of what it wrote.
             const outOfTime: RegExpExecArray | null = /over its (\d+)-minute limit/.exec(m[1]);
@@ -269,11 +273,16 @@ export class ProgressTracker {
             this.results.push(`no version: playing it failed (${m[1].slice(0, 80)})`);
             this.iterationDone("playing it failed");
         } else if (TRAINING_STOPS.test(line) || TOP_SCORE_REACHED.test(line)) {
-            for (const s of this.stages) {
-                if (s.state === StageState.TODO) {
-                    s.state = StageState.SKIPPED;
-                    s.detail = TOP_SCORE_REACHED.test(line) ? "not needed: the top score is reached" : "stopped: the last versions did not score higher";
-                }
+            this.skipRest(TOP_SCORE_REACHED.test(line) ? "not needed: the top score is reached" : "stopped: the last versions did not score higher");
+        }
+    }
+
+    /** No stage still to do is come to: why. */
+    private skipRest(why: string): void {
+        for (const s of this.stages) {
+            if (s.state === StageState.TODO) {
+                s.state = StageState.SKIPPED;
+                s.detail = why;
             }
         }
     }

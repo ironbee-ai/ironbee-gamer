@@ -141,6 +141,17 @@ export class TrainerSilentError extends TrainerError {
     }
 }
 
+/**
+ * The model declined to answer: its provider's safety check stopped the reply. The same request asked again was declined
+ * again (seen 2026-12-31), so nobody asks twice: what was being trained stays as it was.
+ */
+export class TrainerRefusedError extends TrainerError {
+    constructor(message: string = "Claude refused this request: its own safety check stopped the answer") {
+        super(message);
+        this.name = "TrainerRefusedError";
+    }
+}
+
 /** Claude Code's effort levels (`claude --effort`), least to most. */
 export const CLAUDE_CODE_EFFORTS: string[] = ["low", "medium", "high", "xhigh", "max"];
 
@@ -213,6 +224,39 @@ export function finalReply(stream: string): string {
         return result.text;
     }
     throw new TrainerError("claude returned no result");
+}
+
+/**
+ * Whether the model declined in this stream: by the events the CLI itself sends (the message's stop reason, its own
+ * notice), never by words in a reply or in a file it read.
+ */
+export function refusedIn(stream: string): boolean {
+    return stream.split("\n").some((line: string): boolean => {
+        if (!line.includes("refusal")) {
+            return false;
+        }
+        try {
+            const event: { type?: unknown; subtype?: unknown; message?: { stop_reason?: unknown }; event?: { delta?: { stop_reason?: unknown } }; stop_reason?: unknown } = JSON.parse(line) as typeof event;
+            return (
+                (event.type === "system" && typeof event.subtype === "string" && event.subtype.startsWith("model_refusal")) ||
+                (event.type === "assistant" && event.message?.stop_reason === "refusal") ||
+                (event.type === "stream_event" && event.event?.delta?.stop_reason === "refusal") ||
+                (event.type === "result" && event.stop_reason === "refusal")
+            );
+        } catch {
+            return false;
+        }
+    });
+}
+
+/** The reply holds the object asked for: one declined part way, or explained in words, does not. */
+function holdsObject(text: string): boolean {
+    try {
+        parseJsonObject(text);
+        return true;
+    } catch {
+        return false;
+    }
 }
 
 /** How far a call cut off at its time limit had got, by its stream: whether any of its answer was written. */
@@ -366,14 +410,27 @@ function askClaudeOnce(trainer: TrainerModel, prompt: string, workDir: string, s
                     reject(new TrainerSilentError(`claude said nothing for ${Math.round(silenceMs / 1000)} s: its connection was lost`));
                     return;
                 }
+                // Stopped, or over its time: that is why there is no answer, whatever came before it.
+                const ended: boolean = !err || typeof (err as Error & { code?: unknown }).code === "number";
+                const refused: boolean = ended && refusedIn(stdout ?? "");
+                if (err && refused) {
+                    reject(new TrainerRefusedError());
+                    return;
+                }
                 if (err) {
                     reject(cliFailure("claude", err, stdout, stderr, trainer.timeoutMs ?? DEFAULT_TRAINER_TIMEOUT_MS, cutOffAt(stdout ?? "")));
                     return;
                 }
                 try {
-                    resolve(finalReply(stdout));
+                    const reply: string = finalReply(stdout);
+                    // Another model may have answered in its place: that answer counts.
+                    if (refused && !holdsObject(reply)) {
+                        reject(new TrainerRefusedError());
+                        return;
+                    }
+                    resolve(reply);
                 } catch (e: unknown) {
-                    reject(e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
+                    reject(refused ? new TrainerRefusedError() : e instanceof TrainerError ? e : new TrainerError("claude's output was not a stream of JSON events"));
                 }
             }
         );

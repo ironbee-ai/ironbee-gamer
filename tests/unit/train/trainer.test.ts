@@ -9,7 +9,7 @@ import { Library } from "../../../src/library/store";
 import { EpisodeResult, Pace, Player, PlayOptions, PlayResult } from "../../../src/play/player";
 import { CALL_TIMEOUT_MS } from "../../../src/play/sandbox";
 import { DecisionLog } from "../../../src/run/decision-log";
-import { finalReply, parseJsonObject, TrainerTimeoutError } from "../../../src/train/claude";
+import { finalReply, parseJsonObject, TrainerRefusedError, TrainerTimeoutError } from "../../../src/train/claude";
 import { setupPrompt } from "../../../src/train/prompts";
 import { runRegressionTests, TestResult } from "../../../src/train/regression";
 import { Decider, farApart, finerTick, playsUnseenWell, Trainer, TrainOptions, TrainResult, UNSEEN_TOLERANCE } from "../../../src/train/trainer";
@@ -382,6 +382,27 @@ describe("Trainer", (): void => {
         expect(prompts[1]).toContain("the tuner ran out of time: cut off at its 30-minute limit");
         // Two attempts in a row that kept no version (the one cut off, then one that scored no higher): training stops there.
         expect(prompts).toHaveLength(2);
+    });
+
+    it("stops where the trainer refuses, and asks no second time", async (): Promise<void> => {
+        library.saveProfile("fake-runner", { ...fakeProfile({ tests: [] }) } as never);
+        let asked: number = 0;
+        const log: string[] = [];
+        const result: TrainResult = await new Trainer({
+            library,
+            engine: new FakeEngine(jumpWhenClose),
+            openBrowser,
+            trainer: { command: "claude", model: "opus" },
+            ask: async (): Promise<string> => {
+                asked++;
+                throw new TrainerRefusedError();
+            },
+            // With notes every round asked for is gone through, but for this.
+        }).train({ gameId: "fake-runner", iterations: 3, note: "explore first", workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
+        expect(asked).toBe(1);
+        expect(result.savedVersions).toEqual([]);
+        expect(library.activeVersion("fake-runner")).toBe(1);
+        expect(log).toContain("  the trainer refused: Claude refused this request: its own safety check stopped the answer. No new version was written, v1 stays: training stops here");
     });
 
     it("rejects a version that fails a regression test, after one repair", async (): Promise<void> => {

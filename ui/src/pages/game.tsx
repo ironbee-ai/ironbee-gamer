@@ -167,6 +167,7 @@ function Running({ g, run }: { g: Game; run: Run }) {
     const cases = run.edge?.results ?? [];
     const over: Record<Run["kind"], string> = { play: "Played", train: "Training done", distill: "Laya has learnt it", test: "Test done" };
     const title: string = on ? doing[run.kind] : run.status === "done" ? over[run.kind] : run.status === "failed" ? "It failed" : "Stopped";
+    const refused: boolean = Boolean(run.progress?.results.some((r) => r.includes("Claude refused this request")));
     const part: number | null = run.kind === "play" ? null : donePart(run, 0);
     return (
         <Card className="h-full">
@@ -179,7 +180,8 @@ function Running({ g, run }: { g: Game; run: Run }) {
                 {(run.kind === "train" || run.kind === "distill") && <>
                     {on && part !== null && <Progress value={part} className="running" aria-label={title} />}
                     {run.progress && <Stages run={run} />}
-                    <p className="text-sm text-muted-foreground">{on ? (run.progress?.eta ? `${capital(run.progress.eta.replace(/^~/, "about "))} left` : run.progress ? "" : capital(run.phase)) : run.savedVersions?.length ? `It made ${run.savedVersions.map((v) => `v${v}`).join(", ")}.` : run.status === "done" && run.kind === "train" ? "No version scored higher, so nothing changed." : ""}</p>
+                    <p className="text-sm text-muted-foreground">{on ? (run.progress?.eta ? `${capital(run.progress.eta.replace(/^~/, "about "))} left` : run.progress ? "" : capital(run.phase)) : run.savedVersions?.length ? `It made ${run.savedVersions.map((v) => `v${v}`).join(", ")}.` : run.status === "done" && run.kind === "train" && !refused ? "No version scored higher, so nothing changed." : ""}</p>
+                    {!on && refused && <p role="alert" className="text-sm leading-relaxed text-medium">Claude refused to write new rules: its own safety check stopped the answer. This is not a fault of the game or of Gamer, and {g.activeVersion ? `v${g.activeVersion} plays as before` : "nothing was changed"}.</p>}
                 </>}
                 {run.kind === "test" && <>
                     <p className="flex flex-col gap-1"><span className="text-[2.75rem] leading-none font-semibold tracking-tight tabular-nums">{faults(cases).length}</span><span className="text-sm text-muted-foreground">faults in {plural(cases.length, "case")} {on ? "so far" : ""}</span></p>

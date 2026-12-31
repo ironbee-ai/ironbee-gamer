@@ -255,6 +255,13 @@ and the next attempt's prompt opens its task with **YOUR PREVIOUS ATTEMPT RAN OU
 same limit again, decide sooner and make the one change it is most sure of. A run's progress says "the tuner ran out
 of time (30 min)".
 
+**A request Claude declines** (`TrainerRefusedError`): its provider's safety check can stop an answer, before any of it
+or part way. It is told by the events the CLI itself sends (`refusedIn`: the stop reason `refusal`, the CLI's own
+`model_refusal…` notice), never by words in a reply or in a file it read; an answer that still holds its JSON object
+counts as one (another model may have given it). A training stops there: the next round would ask for the same again.
+The best version stays, the log says "the trainer refused: …", the rounds left are skipped, and the game's page says
+that it is not a fault of the game or of Gamer. Nothing is reworded to get past it.
+
 As the Codex CLI (src/train/codex.ts): `codex exec --skip-git-repo-check --ephemeral --ignore-user-config
 --ignore-rules --sandbox read-only --color never -o <file> [-m <model>] [-c model_reasoning_effort="<effort>"] -`, prompt on stdin, cwd = the work dir,
 environment = `childEnv()` (with `CODEX_HOME`, where its login is). Its answer is its last message, which the CLI

@@ -126,6 +126,17 @@ describe("ProgressTracker", (): void => {
         expect(t.progress.results).toContain("no version: the tuner ran out of time (its 30-minute limit): nothing of that attempt was kept");
     });
 
+    it("says that the trainer refused, and that the rounds left are not come to for it", (): void => {
+        const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 3 }, (): number => 0);
+        t.onPhase("measuring v1 on seeds 101, 202, 303");
+        t.onPhase("iteration 1/3: the tuner is reading the runs");
+        t.onLog("  the trainer refused: Claude refused this request: its own safety check stopped the answer. No new version was written, v1 stays: training stops here");
+        expect(states(t.progress)).toBe("ddss");
+        expect(t.progress.stages[1].detail).toBe("Claude refused to write it");
+        expect(t.progress.stages[2].detail).toBe("stopped: Claude refused");
+        expect(t.progress.results).toEqual(["no version: Claude refused this request: its own safety check stopped the answer"]);
+    });
+
     it("ends a run with the stages it never came to skipped, not done: training stops without a word after two failed tunings", (): void => {
         const t: ProgressTracker = new ProgressTracker(RunKind.TRAIN, { iterations: 4 }, (): number => 0);
         t.onPhase("measuring v3 on seeds 101, 202, 303");
