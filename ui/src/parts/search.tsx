@@ -5,6 +5,7 @@ import { coverOf, type Game } from "@/lib/api";
 import { go } from "@/lib/route";
 import { get, play, set, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { Cover } from "@/parts/cover";
 
 const MOST: number = 30;
 /** The games a text finds, those whose name begins with it first; "play tetris" finds Tetris to play it at once. */
@@ -58,7 +59,7 @@ function List() {
             <ul ref={rows} id="found" role="listbox" aria-label="Games" className="max-h-[min(24rem,60vh)] overflow-y-auto overscroll-contain p-2 [scrollbar-width:thin]">
                 {list.map((g, i) => (
                     <li key={g.id} id={`found-${g.id}`} role="option" aria-selected={i === at} onMouseMove={() => i !== at && setAt(i)} onClick={() => open(g, now)} className={cn("flex h-12 cursor-pointer items-center gap-3 rounded-md px-2 text-sm", i === at && "bg-accent")}>
-                        <img src={coverOf(g.id)} alt="" width="48" height="30" decoding="async" loading="lazy" className="pic h-[30px] w-12 bg-muted" />
+                        <Cover src={coverOf(g.id)} alt="" width="48" height="30" decoding="async" loading="lazy" className="pic h-[30px] w-12 bg-muted" />
                         <span className="flex-1 truncate">{now ? `Play ${g.name}` : g.name}</span>
                         {i === at && <kbd className="font-sans text-xs text-muted-foreground">Enter</kbd>}
                     </li>

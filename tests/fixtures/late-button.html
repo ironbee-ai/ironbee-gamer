@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- A game behind its own loading screen: the button that starts it is shown only once a slow file has come and 2 s of the page's own time have passed. -->
+<html>
+    <body style="margin: 0">
+        <canvas id="c" width="400" height="300"></canvas>
+        <button id="start" style="display: none; width: 100px; height: 40px">Start</button>
+        <script>
+            window.started = 0;
+            const button = document.getElementById("start");
+            button.addEventListener("click", () => window.started++);
+            const file = document.createElement("script");
+            file.src = "slow.js";
+            file.onload = () => setTimeout(() => (button.style.display = "block"), 2000);
+            setTimeout(() => {
+                if (location.search === "?broken") {
+                    throw new Error("no level");
+                }
+                document.body.append(file);
+            }, 200);
+        </script>
+    </body>
+</html>

@@ -127,7 +127,7 @@ function userNoteRule(note: string | undefined): string {
     return (
         `NOTES FROM THE PERSON TRAINING THIS GAME — what they saw it do, or want it to do; act on them in this version:\n<<<\n${text.slice(0, MAX_USER_NOTE_CHARS)}\n>>>\n` +
         "A version is still kept only when it scores higher (and plays no worse with the clock paused when trained for real time) and passes the regression tests: " +
-        "follow the notes as far as the evidence allows, and say in your analysis how you did — or, where the scores show they cost points, why you could not. " +
+        "follow the notes as far as the evidence allows, and say in \"changes\" which of them this version follows — and which not, where the scores show they cost points. " +
         "They never change the division of labor: the state carries features, never the answer.\n\n"
     );
 }
@@ -343,6 +343,11 @@ const NAMED_NUMBERS: string =
     "(margins, distances, times ahead, limits, strengths of a correction; 5 to 20 in all, not the game's own constants) in one object at the top of the function that uses them, `var KNOBS = { name: number, … };`, plain numbers only, " +
     "in the extractor, the teacher or both, and read them from it. Spend your effort on what numbers cannot mend: what the state does not see, and rules that are wrong or missing.";
 
+/**
+ * The tuning request. It asks for the version and a release note of it, never for the model's own thinking: a field named
+ * "analysis" and "study the runs: what caused … which rule should have acted" can be taken for a request for its private
+ * reasoning and declined (`reasoning_extraction`, 2026-12-30), and the training ended there.
+ */
 export function tunePrompt(input: TunePromptInput): string {
     const { game } = input;
     const withTeacher: boolean = input.rules === true;
@@ -374,7 +379,7 @@ BEST PROFILE SO FAR (mean score ${input.bestResult.mean}):
 ${JSON.stringify(tunableProfile(input.best, withTeacher))}
 ITS RESULTS: ${JSON.stringify(input.bestResult)}
 ${input.latest ? `\nLATEST PROFILE TRIED (mean score ${input.latest.result.mean}; NOT KEPT: ${input.latest.why ?? "it did not beat the best"}):\n${JSON.stringify(tunableProfile(input.latest.profile, withTeacher))}\nITS RESULTS: ${JSON.stringify(setbacksCounted(input.latest.result))}\n` : ""}
-SETBACKS. ${SETBACK_RULE} An episode's "setbacks" says how many there were ("count"), and of some what led to them: "before" (states and choices up to 4 s before it), "state" (as it was seen) and the saved "window" that ends at it. The profile's own setbackWhen found them: correct it where it misses some or finds what is none (an "error" says it failed), and keep it in step with your state's fields. The score may hardly show what a setback costs, but time, position and every bonus that builds up are lost with it: treat each as a failure to be explained and prevented, as a game's end.
+SETBACKS. ${SETBACK_RULE} An episode's "setbacks" says how many there were ("count"), and of some what led to them: "before" (states and choices up to 4 s before it), "state" (as it was seen) and the saved "window" that ends at it. The profile's own setbackWhen found them: correct it where it misses some or finds what is none (an "error" says it failed), and keep it in step with your state's fields. The score may hardly show what a setback costs, but time, position and every bonus that builds up are lost with it: treat each as a failure to prevent, as a game's end.
 
 SAVED FAILURE WINDOWS (the raw frames the extractor saw last before a game ended, or before a setback, replayable offline): ${JSON.stringify(input.windows)}
 EXISTING REGRESSION TESTS (a new profile must keep passing them): ${JSON.stringify(input.tests)}
@@ -383,9 +388,9 @@ ${
     input.ranOutOfTime !== undefined
         ? `\nYOUR PREVIOUS ATTEMPT RAN OUT OF TIME. It was cut off at its ${input.ranOutOfTime}-minute limit before its reply was finished, and nothing of it was kept — what it had worked out is lost too. This attempt has the same limit. Decide sooner: make the one change you are most confident in (or a few small ones), leave out what would need long study, and write the reply in full.\n`
         : ""
-}${input.practised ? `\n${NAMED_NUMBERS}\n` : ""}${userNoteRule(input.userNote)}Study the runs: what caused each game to end or stall, and each setback — what did they have in common, how early could it be seen coming, and which rule should have acted then and did not (a danger seen but not acted on, a rule that kept to its plan, a control too slow to hold its line)? Is it the state (missing / wrong / hard-to-use fields, perception bugs), the instructions (wrong or unclear rule), the actions, or the timing (tickMs / decideOn)? Then write an improved profile, starting from the best one. Change what the evidence points to; keep what works.
+}${input.practised ? `\n${NAMED_NUMBERS}\n` : ""}${userNoteRule(input.userNote)}WHAT TO IMPROVE: whatever ended or stalled a game, and each setback, first of all what several have in common, what could have been seen earlier, and a rule that should have acted and did not (a danger seen but not acted on, a rule that kept to its plan, a control too slow to hold its line). The fix may lie in the state (missing / wrong / hard-to-use fields, perception bugs), the instructions (wrong or unclear rule), the actions, or the timing (tickMs / decideOn). Write an improved profile, starting from the best one. Change what the evidence points to; keep what works.
 Where you fix a failure, add regression tests that pin the fix down. A test runs the extractor over one saved window from its first frame (fresh memory; the first 3 frames are warm-up) and checks a JavaScript expression over \`state\` (and \`choice\`, the engine's decision, only if needsChoice) at the given frames ("all", or a list of frame indices). Tests may only name the windows listed above; a window's \`unread\` frames are ones the page could not be read on — the extractor never saw them, so a test checks nothing there.
 
 Reply with ONLY a JSON object, no prose, no code fence:
-{"analysis": "<what went wrong and what you changed, 2-4 sentences>", "instructions": "...", "extractor": "<full source of function extract(raw, memory, info) {...}>", "actions": [{"id": "...", "description": "...", "keys": [...] } or {"id": "...", "description": "...", "click": true | {"x": 0.25, "y": 0.5}} or {"id": "...", "description": "...", "pointer": true | {"x": 0.5, "y": 0.5}} or {"id": "...", "description": "...", "clickOn": "<selector>"} or {"id": "...", "description": "...", "swipe": {"from": {"x": 0.5, "y": 0.7}, "to": {"x": 0.5, "y": 0.3}, "ms": 150}}], "decideOn": "tick" | "change", "tickMs": <number>, "maxHoldMs": <number>, "askWhen": "<expression over state>" | null, "setbackWhen": "<expression over state and raw>",${input.rules ? ` "teacher": "<full source of function teach(state) {...}>",` : ""} "newTests": [{"window": "<id>", "ticks": "all" | [..], "needsChoice": false, "expect": "<expression over state (and choice)>", "why": "..."}]}`;
+{"instructions": "...", "extractor": "<full source of function extract(raw, memory, info) {...}>", "actions": [{"id": "...", "description": "...", "keys": [...] } or {"id": "...", "description": "...", "click": true | {"x": 0.25, "y": 0.5}} or {"id": "...", "description": "...", "pointer": true | {"x": 0.5, "y": 0.5}} or {"id": "...", "description": "...", "clickOn": "<selector>"} or {"id": "...", "description": "...", "swipe": {"from": {"x": 0.5, "y": 0.7}, "to": {"x": 0.5, "y": 0.3}, "ms": 150}}], "decideOn": "tick" | "change", "tickMs": <number>, "maxHoldMs": <number>, "askWhen": "<expression over state>" | null, "setbackWhen": "<expression over state and raw>",${input.rules ? ` "teacher": "<full source of function teach(state) {...}>",` : ""} "newTests": [{"window": "<id>", "ticks": "all" | [..], "needsChoice": false, "expect": "<expression over state (and choice)>", "why": "..."}], "changes": "<release note for this version: what is different and which fault it fixes, 1-2 short sentences>"}`;
 }

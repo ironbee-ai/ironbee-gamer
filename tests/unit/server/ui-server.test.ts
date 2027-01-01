@@ -220,6 +220,40 @@ describe("the UI server", (): void => {
         }
     });
 
+    it("keeps the look at a game's page as its picture when it is added, and nothing outside the looks", async (): Promise<void> => {
+        const t: TestUi = await startTestUi((config: GamerConfig): GamerConfig => config);
+        try {
+            const probes: string = path.join(t.root, "runs", "probes");
+            mkdirSync(probes, { recursive: true });
+            writeFileSync(path.join(probes, "probe-1.png"), "a picture");
+            writeFileSync(path.join(t.root, "runs", "secret.png"), "not a look");
+            const add: (id: string, probePicture: string) => Promise<{ status: number; body: Record<string, unknown> }> = (id: string, probePicture: string): Promise<{ status: number; body: Record<string, unknown> }> =>
+                call(t.port, "POST", "/api/games", { ...fakeGameDefinition({ id }), probePicture });
+            expect((await add("with-picture", "probe-1.png")).status).toBe(201);
+            expect(readFileSync(t.library.file("with-picture", "page.png") as string, "utf8")).toBe("a picture");
+            expect(readFileSync(t.library.file("with-picture", "game.json") as string, "utf8")).not.toContain("probePicture");
+            expect((await fetch(`http://127.0.0.1:${t.port}/api/games/with-picture/cover`)).status).toBe(200);
+            // A look that is gone, or a path out of the looks' folder: the game is added all the same, without a picture.
+            expect((await add("gone", "probe-2.png")).status).toBe(201);
+            expect((await add("outside", "../secret.png")).status).toBe(201);
+            expect(t.library.file("gone", "page.png")).toBeUndefined();
+            expect(t.library.file("outside", "page.png")).toBeUndefined();
+            // A look that cannot be copied (here a folder): the game is in the library, and the answer says so.
+            mkdirSync(path.join(probes, "probe-3.png"));
+            const logged: jest.SpyInstance = jest.spyOn(console, "error").mockImplementation((): void => undefined);
+            try {
+                expect((await add("uncopied", "probe-3.png")).status).toBe(201);
+                expect(logged).toHaveBeenCalledWith(expect.stringContaining("the page picture of uncopied was not kept"));
+            } finally {
+                logged.mockRestore();
+            }
+            expect(t.library.has("uncopied")).toBe(true);
+        } finally {
+            await t.ui.close();
+            rmSync(t.root, { recursive: true, force: true });
+        }
+    });
+
     it("answers a request target that does not parse (`//`) with a 400, and closes such an upgrade, and keeps serving", async (): Promise<void> => {
         const { ui, port, root }: TestUi = await startTestUi((config: GamerConfig): GamerConfig => config);
         try {

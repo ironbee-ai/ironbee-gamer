@@ -352,13 +352,22 @@ exec sleep 20
         // Its three forms: the run ends in an error; only words come; the object breaks off and words follow.
         const ended: string = cli("ended", [declined], 1);
         await expect(ask(ended)).rejects.toThrow(TrainerRefusedError);
-        expect(readFileSync(`${ended}.calls`, "utf-8")).toBe("x\n");
+        // Asked once more, word for word, and no more: the check may let through what it declined before.
+        expect(readFileSync(`${ended}.calls`, "utf-8")).toBe("x\nx\n");
+        const second: string = path.join(root, "second");
+        writeFileSync(second, `#!/bin/sh\ncat > /dev/null\nif [ -f "${second}.calls" ]; then\ncat <<'EOF'\n${says('{"ok":2}')}\nEOF\nexit 0\nfi\necho x > "${second}.calls"\ncat <<'EOF'\n${declined}\nEOF\nexit 1\n`);
+        chmodSync(second, 0o755);
+        await expect(ask(second)).resolves.toBe('{"ok":2}');
         await expect(ask(cli("notice", [line({ type: "system", subtype: "model_refusal_no_fallback" })], 1))).rejects.toThrow("Claude refused this request: its own safety check stopped the answer");
         await expect(ask(cli("words", [declined, says("I have no new profile for you.")], 0))).rejects.toThrow(TrainerRefusedError);
         await expect(ask(cli("cut", [says('{"analysis":"aim","decideOn":"t'), declined, says("The rest was withheld.")], 0))).rejects.toThrow(TrainerRefusedError);
         // Another model answered in its place: that is an answer.
         await expect(ask(cli("answered", [line({ type: "system", subtype: "model_refusal_fallback" }), says('{"ok":1}')], 0))).resolves.toBe('{"ok":1}');
 
+        // What the check took the request for is named, when the CLI says; nothing else of its notice is.
+        await expect(ask(cli("category", [line({ type: "system", subtype: "model_refusal_no_fallback", api_refusal_category: "reasoning_extraction", api_refusal_explanation: "a long text" })], 1))).rejects.toThrow(
+            /^Claude refused this request: its own safety check stopped the answer \(reasoning extraction\)$/
+        );
         // Words about a refusal, in a reply or in a file it read, are none; nor is a call that failed.
         expect(refusedIn([says('the "refusal" of model_refusal'), line({ type: "user", message: { content: [{ type: "tool_result", content: declined }] } }), "refusal"].join("\n"))).toBe(false);
         await expect(ask(cli("failed", [says("overloaded")], 1))).rejects.toThrow(/^claude exited with 1/);

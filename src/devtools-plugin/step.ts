@@ -16,13 +16,22 @@ import { pluginApi } from "./api";
 import type { BrowserToolSessionContext, Tool, ToolInput, ToolInputSchema, ToolOutput, ToolOutputSchema } from "./host";
 import { GamePageState, pageState } from "./state";
 import { runGameTime } from "./time";
-import type { Page } from "playwright-core";
+import type { Locator, Page } from "playwright-core";
 
 const MAX_ADVANCE_MS: number = 60_000;
 /** How long a step's `settle` waits for what the page is still loading. */
 const SETTLE_MS: number = 3_000;
 const MAX_WAIT_MS: number = 30_000;
 const CLICK_TIMEOUT_MS: number = 5_000;
+/**
+ * How long a click waits for a page element that is not shown yet (real time): a page's own loading screen takes as long as
+ * its host and this machine do, never the same, and a start's fixed waits were sometimes too short (a tuned version was
+ * lost to it, 2026-12-31).
+ */
+const SHOWN_WAIT_MS: number = 15_000;
+/** Between two looks for it: the game time a frozen page runs (its loading screen ends on its own frames), and real time for what it loads. */
+const SHOWN_GAME_MS: number = 96;
+const SHOWN_POLL_MS: number = 50;
 /** How long a step waits at most for its inputs to reach the page (real time, polled). */
 const INPUT_ARRIVAL_MS: number = 5_000;
 /** Keys a page expression may name to hold: a menu needs a few, not a script's worth. */
@@ -182,6 +191,46 @@ function swipeSchema(z: typeof import("zod").z): ReturnType<typeof z.object> {
     return z.object({ from: point, to: point, ms: z.number().int().min(10).max(2_000).optional() });
 }
 
+interface Box {
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+/**
+ * Where a page element is, waited for while the page does not show it yet; no box when it never did. `pageError`: the first
+ * error the page's own code threw in the game time that ran meanwhile. A selector that cannot be looked for (not written as
+ * one) is an error at once, where it would be waited for: no wait makes it right.
+ */
+async function _shownBox(page: Page, state: GamePageState, selector: string, waits: boolean): Promise<{ box?: Box; pageError?: string }> {
+    const until: number = Date.now() + SHOWN_WAIT_MS;
+    let pageError: string | undefined;
+    for (;;) {
+        // Its box, not Playwright's click: that waits for the element to be still and stable, and nothing moves on the frozen clock.
+        const found: Locator = page.locator(selector).first();
+        // It throws for what no wait changes (a selector it cannot parse); a page on its way to another document is "not shown".
+        const shown: boolean = await found.isVisible().catch((err: unknown): boolean => {
+            if (waits) {
+                throw new Error(`nothing to click: ${selector} cannot be looked for (${(err instanceof Error ? err.message : String(err)).split("\n")[0]})`);
+            }
+            return false;
+        });
+        const box: Box | null = shown ? await found.boundingBox({ timeout: CLICK_TIMEOUT_MS }).catch((): null => null) : null;
+        if (box && box.width > 0 && box.height > 0) {
+            return { box, ...(pageError ? { pageError } : {}) };
+        }
+        if (!waits || Date.now() >= until || page.isClosed()) {
+            return pageError ? { pageError } : {};
+        }
+        if (state.frozen) {
+            const thrown: string | undefined = await runGameTime(page, SHOWN_GAME_MS, state.animationClock === true);
+            pageError ??= thrown;
+        }
+        await page.waitForTimeout(SHOWN_POLL_MS);
+    }
+}
+
 export class StepGame implements Tool {
     name(): string {
         return GameTool.STEP;
@@ -269,16 +318,12 @@ export class StepGame implements Tool {
                 }
             }
         }
-        if (args.clickOn && (!args.ifShown || (await page.locator(args.clickOn).first().isVisible().catch((): boolean => false)))) {
-            // Its box, not Playwright's click: that waits for the element to be still and stable, and nothing moves on the frozen clock.
-            const box: { x: number; y: number; width: number; height: number } | null = await page
-                .locator(args.clickOn)
-                .first()
-                .boundingBox({ timeout: CLICK_TIMEOUT_MS })
-                .catch((): null => null);
-            if (!box || box.width === 0 || box.height === 0) {
-                throw new Error(`nothing to click: ${args.clickOn} is not shown on the page`);
-            }
+        const { box, pageError: waitError }: { box?: Box; pageError?: string } = args.clickOn ? await _shownBox(page, state, args.clickOn, !args.ifShown) : {};
+        if (args.clickOn && !box && !args.ifShown) {
+            // The page's own error may be why it never came.
+            throw new Error(`nothing to click: ${args.clickOn} is not shown on the page${waitError ? ` (its own code threw: ${waitError})` : ""}`);
+        }
+        if (box) {
             await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
             state.inputsSent += 2;
         }
@@ -339,7 +384,8 @@ export class StepGame implements Tool {
             await page.waitForTimeout(args.waitMs);
         }
         // The page's own error in a callback game time ran is reported, not thrown: the clock ran on, as the page's would.
-        const pageError: string | undefined = args.advanceMs ? await runGameTime(page, args.advanceMs, state.animationClock === true) : undefined;
+        const stepError: string | undefined = args.advanceMs ? await runGameTime(page, args.advanceMs, state.animationClock === true) : undefined;
+        const pageError: string | undefined = waitError ?? stepError;
         const errors: Pick<StepResult, "pageError"> = pageError ? { pageError } : {};
         if (args.settle) {
             await state.loads?.quiet(Date.now() + SETTLE_MS);

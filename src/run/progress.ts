@@ -37,7 +37,7 @@ export interface RunProgress {
 
 /**
  * The trainer's and the distiller's own lines that end stages early or name the checkpoint kept, matched
- * whole: the tuner's analysis and the trainer's notes on a teacher are logged as written, and may say anything.
+ * whole: the tuner's word on its changes and the trainer's notes on a teacher are logged as written, and may say anything.
  */
 const TRAINING_STOPS: RegExp = /^\d+ versions in a row did not beat v\d+: training stops here$/;
 const TOP_SCORE_REACHED: RegExp = /^v\d+ reaches the top score \([^)]*\) on every seed: nothing left to train$/;

@@ -22,6 +22,7 @@ import { Screen } from "@/parts/screen";
 import { donePart } from "@/parts/shell";
 import { Versions } from "@/parts/versions";
 import { Loading, Since, stepOf, stepSince } from "@/parts/working";
+import { Cover } from "@/parts/cover";
 
 const CLOCKS: Array<{ value: Pace; label: string }> = [{ value: "watch", label: "Waits for each decision" }, { value: "turn", label: "As fast as it can" }, { value: "realtime", label: "Real time, never waits" }];
 /** The run in progress, or just over, of this game. */
@@ -54,7 +55,7 @@ function Stage({ g }: { g: Game }) {
     const end: string | undefined = run && !on && last?.endScreenshot ? fileOf(run.id, last.endScreenshot) : undefined;
     return (
         <figure className="relative aspect-video overflow-hidden rounded-md bg-black/55 ring-1 ring-border">
-            {run && seen ? <div className={cn("size-full transition-opacity duration-300", waits && "opacity-45")}><Screen key={run.id} name={g.name} /></div> : <img src={end ?? (g.wide ? wideOf(g.id) : coverOf(g.id))} alt={g.name} className={cn("size-full", end || !g.wide ? "object-contain" : "object-cover", on && "opacity-45")} />}
+            {run && seen ? <div className={cn("size-full transition-opacity duration-300", waits && "opacity-45")}><Screen key={run.id} name={g.name} /></div> : <Cover src={end ?? (g.wide ? wideOf(g.id) : coverOf(g.id))} alt={g.name} className={cn("size-full", end || !g.wide ? "object-contain" : "object-cover", on && "opacity-45")} />}
             {words && <figcaption role={run?.status === "failed" ? "alert" : "status"} className="absolute bottom-4 left-4 max-w-[calc(100%-2rem)] rounded-md bg-black/80 px-3 py-2 text-sm text-white">{run && waits ? <span className="flex items-center gap-2.5"><Spinner />{words}<Since since={stepSince(run)} className="text-white/70" /></span> : words}</figcaption>}
         </figure>
     );
@@ -79,7 +80,7 @@ function Setup({ g, d }: { g: Game; d: Detail }) {
     const picked: number | undefined = s?.version;
     const { engine, pace } = fallbackEngine(d, status, wanted, s?.pace, picked);
     const { version, fixed } = versionFor(d, engine, isLive(pace), picked);
-    const refused: string = !d.active ? "It has no version yet. Train it first." : whyNot(d, status, engine, isLive(pace), picked) ? `No player can play it now: ${whyNot(d, status, engine, isLive(pace), picked)}.` : "";
+    const refused: string = !d.active ? "It plays after its first training: the trainer writes its rules and tries them in the game." : whyNot(d, status, engine, isLive(pace), picked) ? `No player can play it now: ${whyNot(d, status, engine, isLive(pace), picked)}.` : "";
     const seconds: number = s?.seconds ?? d.game.budgets.gameSeconds, episodes: number = s?.episodes ?? d.game.budgets.episodes, seed: string = s?.seed ?? "";
     // Laya's model is loaded as soon as it is chosen, so Play does not wait for it.
     const warm: string = engine === "laya" && !refused && !busy ? `${g.id}/${version ?? ""}` : "";
@@ -99,12 +100,13 @@ function Setup({ g, d }: { g: Game; d: Detail }) {
                     </FieldGroup>
                 )}
                 <div className="flex flex-col gap-3">
-                    <Button size="lg" className="w-full" disabled={Boolean(refused) || busy} busy={starting} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button>
+                    {/* A game no version plays yet: its first training is the one thing to do, so that is the big button. */}
+                    {d.active ? <Button size="lg" className="w-full" disabled={Boolean(refused) || busy} busy={starting} onClick={() => void play(g.id)}><PlayIcon data-icon="inline-start" className="fill-current" />Play</Button> : <Button size="lg" className="w-full" disabled={busy} onClick={() => dialog("train")}><GraduationCapIcon data-icon="inline-start" />Train it first</Button>}
                     {!more && <div className="grid grid-cols-2 gap-3">
-                        <Action icon={GraduationCapIcon} name="Train" note="Play better" disabled={busy} onClick={() => dialog("train")} />
+                        {d.active ? <Action icon={GraduationCapIcon} name="Train" note="Play better" disabled={busy} onClick={() => dialog("train")} /> : <Action icon={PlayIcon} name="Play" note="After training" disabled />}
                         <Action icon={BugIcon} name="Test" note="Look for faults" disabled={busy} onClick={() => dialog("test")} />
                     </div>}
-                    {(refused || busy) && <p className="text-[0.8rem] text-muted-foreground">{busy ? "Another run is on. Stop it, or wait for its end." : refused}</p>}
+                    {(refused || busy) && <p className={cn("text-[0.8rem]", d.active || busy ? "text-muted-foreground" : "leading-relaxed")}>{busy ? "Another run is on. Stop it, or wait for its end." : refused}</p>}
                 </div>
                 <div className="mt-auto">
                     {more ? <Button variant="secondary" className="w-full" onClick={() => setMore(false)}><ArrowLeftIcon data-icon="inline-start" />Back to the players</Button> : (
@@ -313,7 +315,7 @@ export function GamePage({ id, tab, item }: { id: string; tab: string; item?: st
         <>
             <div className="flex flex-col gap-1">
                 <h1 className="text-[1.6rem] leading-tight font-medium tracking-tight">{g.name}</h1>
-                <p className="text-sm text-foreground/75 tabular-nums">{best === undefined ? "Not scored yet" : `Best ${score(g.scoreLabel, best)}`}{g.activeVersion ? `, version ${g.activeVersion} in use` : ""}{!isTrained(g) && g.activeVersion ? ", not trained" : ""}</p>
+                <p className="text-sm text-foreground/75 tabular-nums">{!g.activeVersion ? "Added, not trained yet" : best === undefined ? "Not scored yet" : `Best ${score(g.scoreLabel, best)}`}{g.activeVersion ? `, version ${g.activeVersion} in use` : ""}{!isTrained(g) && g.activeVersion ? ", not trained" : ""}</p>
             </div>
             <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20.5rem]">
                 <Stage g={g} />

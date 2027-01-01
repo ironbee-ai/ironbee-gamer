@@ -23,7 +23,7 @@ import path from "path";
 /** A tuner that answers with the runner's right rule (and a test pinning it), or with what it is given. */
 function tunerReply(overrides: Record<string, unknown> = {}): string {
     return `Here it is:\n${JSON.stringify({
-        analysis: "It never jumped: the rule now jumps when the obstacle is close.",
+        changes: "It never jumped: the rule now jumps when the obstacle is close.",
         instructions: "If air is false and dx is between 10 and 40, choose JUMP. Otherwise choose NOOP.",
         extractor: RUNNER_EXTRACTOR,
         actions: [
@@ -272,6 +272,11 @@ describe("Trainer", (): void => {
             expect(prompts).toHaveLength(1);
             expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, setbackWhen: falls });
         });
+
+        it("notes what the tuner says under the field's earlier name when the field itself says nothing", async (): Promise<void> => {
+            const { result } = await trained(falls, [tunerReply({ teacher: right, changes: "", analysis: "It jumps sooner." })]);
+            expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, note: "It jumps sooner." });
+        });
     });
 
     it("keeps a version only when it scores higher, with the failures saved as windows", async (): Promise<void> => {
@@ -349,6 +354,9 @@ describe("Trainer", (): void => {
         }).train({ gameId: "fake-runner", iterations: 4, note: "explore first", workDir: path.join(root, "work"), hooks: { onLog: (l: string): number => log.push(l) } });
         expect(result.savedVersions).toEqual([]);
         expect(prompts).toHaveLength(4);
+        // It asks for a release note of the version, not for the model's own thinking (that was declined at times).
+        expect(prompts[0]).toContain('"changes": "<release note');
+        expect(prompts[0]).not.toMatch(/"analysis"|your analysis/i);
         expect(log.some((l: string): boolean => /training stops here/.test(l))).toBe(false);
     });
 

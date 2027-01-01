@@ -7,6 +7,7 @@ import { go, href, type Route } from "@/lib/route";
 import { get, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { Spinner } from "@/components/ui/spinner";
+import { Cover } from "@/parts/cover";
 
 export function RunsTable({ list, withGame }: { list: Run[]; withGame?: boolean }) {
     useStore((s) => s.games);
@@ -21,7 +22,7 @@ export function RunsTable({ list, withGame }: { list: Run[]; withGame?: boolean 
                 <TableBody>
                     {list.map((r) => (
                         <TableRow key={r.id} className="cursor-pointer" onClick={() => go(to(r))}>
-                            {withGame && <TableCell className="py-3 pl-5"><span className="flex items-center gap-3 font-medium">{get().games.some((g) => g.id === r.gameId) ? <img src={coverOf(r.gameId)} alt="" loading="lazy" className="pic size-10" /> : <span className="size-10 rounded-md bg-muted" />}<span className="max-w-48 truncate">{r.gameName}</span></span></TableCell>}
+                            {withGame && <TableCell className="py-3 pl-5"><span className="flex items-center gap-3 font-medium">{get().games.some((g) => g.id === r.gameId) ? <Cover src={coverOf(r.gameId)} alt="" loading="lazy" className="pic size-10" /> : <span className="size-10 rounded-md bg-muted" />}<span className="max-w-48 truncate">{r.gameName}</span></span></TableCell>}
                             <TableCell className={cn("py-3.5", !withGame && "pl-5 font-medium")}><a href={href(to(r))} onClick={(e) => e.stopPropagation()} className="rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">{KIND[r.kind]}</a></TableCell>
                             <TableCell>{engineName(r.engine)}</TableCell>
                             <TableCell className="tabular-nums">{r.version ? `v${r.version}` : ""}</TableCell>

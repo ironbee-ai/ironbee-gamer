@@ -6,7 +6,9 @@
 
 1. **Page**: the URL is opened and looked at (`POST /api/probe`: `game_open` with the probe adapter
    and the clock running, `game_probe`, a screenshot kept in `<runs>/probes/` and served at
-   `/api/probes/<file>.png`). The verdict names what draws the game and how it will be read, from
+   `/api/probes/<file>.png`; the added game keeps it as `page.png`, its picture until a play leaves
+   one). **Next** does it too, with only an address typed: it turns while the page is looked at (and, for a
+   page that can only be read by its code, while that is read) and goes on by itself. The verdict names what draws the game and how it will be read, from
    the probe's `suggested` adapter — decided by the LARGEST canvas (a small 2D frame-rate panel
    beside a WebGL game is not a 2D game):
    - a 2D canvas → `canvas2d` (the draw recorder);
@@ -18,6 +20,9 @@
    the best it can be read by, and until 2026-12-30 a button had to be pressed for it (a motorcycle game was added
    read by its pixels, with nothing said, and rode into the walls). The dump or the pixels are what is left when the code
    could not be read (the trainer not ready, the reading failed or stopped), and the dialog says so, and why, on every step.
+   While the code is read its box (the stage, the time, what to do meanwhile) stands on every step. **Add the game** can be
+   pressed before it ends: the game is added by itself when the code is read; when it could not be, that is said first and
+   the button waits to be pressed again.
 2. **Start**: it starts by itself, a key, or a click — picked on the screenshot, stored as
    fractions of the box the game's clicks land on: the largest canvas (saved as `clickTarget`, the
    probe's selector for it, when it is not the first canvas — `game_step` clicks the first by

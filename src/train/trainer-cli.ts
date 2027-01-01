@@ -61,7 +61,7 @@ export function trainerModels(provider: TrainerProvider, env: NodeJS.ProcessEnv 
  */
 export function timeLimitRule(timeoutMs: number): string {
     const minutes: number = Math.max(1, Math.round(timeoutMs / 60_000));
-    return `TIME LIMIT: this whole call — reading the files, thinking, and writing the reply — is cut off after ${minutes} minutes, and a reply not finished by then is lost whole (nothing of it is kept, your thinking included). Budget it: do not weigh every alternative, settle on what to do within the first third of the time, and leave the rest for writing the reply in full.`;
+    return `TIME LIMIT: this whole call — reading the files, thinking, and writing the reply — is cut off after ${minutes} minutes, and a reply not finished by then is lost whole (nothing of it is kept). Budget it: do not weigh every alternative, settle on what to do within the first third of the time, and leave the rest for writing the reply in full.`;
 }
 
 /** The model a provider is asked with when none is chosen. */
