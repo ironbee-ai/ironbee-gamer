@@ -938,6 +938,14 @@ describeLive("game tools in a DevTools daemon", (): void => {
         await expect(client.step({ clickOn: "#start", advanceMs: 16 })).rejects.toThrow(/nothing to click: #start is not shown on the page \(its own code threw: .*no level/);
     }, 60_000);
 
+    it("does not wait for a selector that is not written as one: said at once, and no error where the button may be missing", async (): Promise<void> => {
+        await client.open({ url: `${url}late-button.html`, adapters: [], read: "window.started", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c" });
+        const since: number = Date.now();
+        await expect(client.step({ clickOn: "button[", advanceMs: 16 })).rejects.toThrow(/nothing to click: button\[ cannot be looked for \(.*selector/);
+        expect(Date.now() - since).toBeLessThan(10_000);
+        expect((await client.step({ clickOn: "button[", ifShown: true, advanceMs: 16 })).raw).toBe(0);
+    });
+
     it("types the text a page expression gives — the seed's own, on a seeded page — and nothing for anything else", async (): Promise<void> => {
         const typed = async (seed: number | undefined, typeFrom: string): Promise<unknown> => {
             await client.open({ url: `${url}title.html`, adapters: [], read: "window.state()", score: "({ over: false, score: 0 })", bootMs: 100, viewport: { width: 800, height: 400 }, clickTarget: "#c", ...(seed !== undefined ? { seed } : {}) });

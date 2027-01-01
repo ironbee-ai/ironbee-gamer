@@ -1621,7 +1621,12 @@ export async function startUiServer(config: GamerConfig): Promise<UiServerHandle
                     throw err;
                 }
                 if (probePicture && existsSync(probePicture)) {
-                    copyFileSync(probePicture, join(library.userDirFor(id), PAGE_PICTURE));
+                    try {
+                        copyFileSync(probePicture, join(library.userDirFor(id), PAGE_PICTURE));
+                    } catch (err: unknown) {
+                        // The game is in the library by now: an error here would say it was not added, and a second try that it already is.
+                        console.error(`ibgamer ui: the page picture of ${id} was not kept: ${err instanceof Error ? err.message : String(err)}`);
+                    }
                 }
                 hub.broadcast({ type: "library" });
                 sendJson(res, 201, gameDetail(game.id));

@@ -23,7 +23,7 @@ import path from "path";
 /** A tuner that answers with the runner's right rule (and a test pinning it), or with what it is given. */
 function tunerReply(overrides: Record<string, unknown> = {}): string {
     return `Here it is:\n${JSON.stringify({
-        analysis: "It never jumped: the rule now jumps when the obstacle is close.",
+        changes: "It never jumped: the rule now jumps when the obstacle is close.",
         instructions: "If air is false and dx is between 10 and 40, choose JUMP. Otherwise choose NOOP.",
         extractor: RUNNER_EXTRACTOR,
         actions: [
@@ -271,6 +271,11 @@ describe("Trainer", (): void => {
             const { result, prompts } = await trained(falls, [tunerReply({ teacher: right, setbackWhen: "state.(" })]);
             expect(prompts).toHaveLength(1);
             expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, setbackWhen: falls });
+        });
+
+        it("notes what the tuner says under the field's earlier name when the field itself says nothing", async (): Promise<void> => {
+            const { result } = await trained(falls, [tunerReply({ teacher: right, changes: "", analysis: "It jumps sooner." })]);
+            expect(library.profile("fake-runner", result.bestVersion)).toMatchObject({ version: 2, note: "It jumps sooner." });
         });
     });
 

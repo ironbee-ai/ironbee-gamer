@@ -291,10 +291,10 @@ function setbackWhenOf(value: unknown): string | undefined {
     }
 }
 
-/** What a tuned version changed, as the tuner says it: `changes`, or `analysis`, its name until 2026-12-31 (a reply may still use it). */
+/** What a tuned version changed, as the tuner says it: `changes`, or, when that says nothing, `analysis`, its name until 2026-12-31 (a reply may still use it). */
 function changesOf(reply: Record<string, unknown>): string {
-    const said: unknown = reply.changes ?? reply.analysis;
-    return typeof said === "string" ? said.trim() : "";
+    const said: string[] = [reply.changes, reply.analysis].map((value: unknown): string => (typeof value === "string" ? value.trim() : ""));
+    return said[0] || said[1];
 }
 
 function slug(key: string): string {

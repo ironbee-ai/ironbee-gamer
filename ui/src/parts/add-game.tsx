@@ -202,6 +202,8 @@ function Wizard({ close }: { close: () => void }) {
 
     /** Whether what the pressed button waits for is under way: the look at the page, or the reading of the code. */
     const working: boolean = step === 0 ? Boolean(looking) || (waits !== "" && reading !== null) : step === 3 && reading !== null;
+    /** Next (and Enter) goes on, or opens the page and waits for what it still needs. */
+    const canNext: boolean = !waits || (step === 0 && (working || (!probe && d.url.trim() !== "")));
     const next = (): void => {
         if (!waits) { move(1); return; }
         setOnward(true);
@@ -232,7 +234,7 @@ function Wizard({ close }: { close: () => void }) {
         <Button type="button" size="sm" variant="secondary" disabled={!reading && trainerOff} onClick={() => (reading ? stopReading() : void read(d.url.trim(), probe))}>{reading ? "Stop" : reader ? "Read again" : "Try again"}</Button>
     </div>;
     return (
-        <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 0 && !probe && !apk) { void open(); } else if (!waits) { if (step === 3) { add(); } else { move(1); } } }}>
+        <form className="flex flex-col gap-5" noValidate onSubmit={(e) => { e.preventDefault(); if (step === 3) { if (!waits) { add(); } } else if (canNext) { next(); } }}>
             <ol className="grid grid-cols-4 gap-2 text-[0.8rem]">{STEPS.map((name, n) => <li key={name} aria-current={n === step ? "step" : undefined} className={cn("border-t-2 pt-2 text-muted-foreground", n <= step && "border-primary text-foreground")}>{n + 1}. {name}</li>)}</ol>
             {step === 0 && <FieldGroup className="gap-4">
                 <Field><FieldLabel htmlFor="url">Address of the game</FieldLabel><div className="flex gap-2"><Input id="url" type="url" placeholder="https://" value={d.url} onChange={(e) => { if (probe || apk || looking) { forget(); } put({ url: e.target.value }); }} /><Button type="button" variant="secondary" disabled={!d.url.trim() || Boolean(looking)} busy={Boolean(looking) && !onward} onClick={() => void open()}>Open it</Button></div></Field>
@@ -285,7 +287,7 @@ function Wizard({ close }: { close: () => void }) {
             <div className="flex items-center gap-3 border-t pt-4">
                 <p className="flex-1 text-[0.8rem] text-muted-foreground" role="status">{waits}</p>
                 {step > 0 && <Button type="button" variant="ghost" onClick={() => { setOnward(false); move(-1); }}>Back</Button>}
-                {step < 3 ? <Button key="next" type="button" disabled={Boolean(waits) && !(step === 0 && (working || (!probe && d.url.trim() !== "")))} busy={onward} onClick={next}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits)} busy={saving || onward}>Add the game</Button>}
+                {step < 3 ? <Button key="next" type="button" disabled={!canNext} busy={onward} onClick={next}>Next</Button> : <Button key="add" type="submit" disabled={Boolean(waits)} busy={saving || onward}>Add the game</Button>}
             </div>
         </form>
     );

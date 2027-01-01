@@ -238,6 +238,16 @@ describe("the UI server", (): void => {
             expect((await add("outside", "../secret.png")).status).toBe(201);
             expect(t.library.file("gone", "page.png")).toBeUndefined();
             expect(t.library.file("outside", "page.png")).toBeUndefined();
+            // A look that cannot be copied (here a folder): the game is in the library, and the answer says so.
+            mkdirSync(path.join(probes, "probe-3.png"));
+            const logged: jest.SpyInstance = jest.spyOn(console, "error").mockImplementation((): void => undefined);
+            try {
+                expect((await add("uncopied", "probe-3.png")).status).toBe(201);
+                expect(logged).toHaveBeenCalledWith(expect.stringContaining("the page picture of uncopied was not kept"));
+            } finally {
+                logged.mockRestore();
+            }
+            expect(t.library.has("uncopied")).toBe(true);
         } finally {
             await t.ui.close();
             rmSync(t.root, { recursive: true, force: true });

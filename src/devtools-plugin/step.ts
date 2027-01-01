@@ -200,7 +200,8 @@ interface Box {
 
 /**
  * Where a page element is, waited for while the page does not show it yet; no box when it never did. `pageError`: the first
- * error the page's own code threw in the game time that ran meanwhile.
+ * error the page's own code threw in the game time that ran meanwhile. A selector that cannot be looked for (not written as
+ * one) is an error at once, where it would be waited for: no wait makes it right.
  */
 async function _shownBox(page: Page, state: GamePageState, selector: string, waits: boolean): Promise<{ box?: Box; pageError?: string }> {
     const until: number = Date.now() + SHOWN_WAIT_MS;
@@ -208,7 +209,13 @@ async function _shownBox(page: Page, state: GamePageState, selector: string, wai
     for (;;) {
         // Its box, not Playwright's click: that waits for the element to be still and stable, and nothing moves on the frozen clock.
         const found: Locator = page.locator(selector).first();
-        const shown: boolean = await found.isVisible().catch((): boolean => false);
+        // It throws for what no wait changes (a selector it cannot parse); a page on its way to another document is "not shown".
+        const shown: boolean = await found.isVisible().catch((err: unknown): boolean => {
+            if (waits) {
+                throw new Error(`nothing to click: ${selector} cannot be looked for (${(err instanceof Error ? err.message : String(err)).split("\n")[0]})`);
+            }
+            return false;
+        });
         const box: Box | null = shown ? await found.boundingBox({ timeout: CLICK_TIMEOUT_MS }).catch((): null => null) : null;
         if (box && box.width > 0 && box.height > 0) {
             return { box, ...(pageError ? { pageError } : {}) };
