@@ -40,6 +40,12 @@ export function gameLooks(deps: { openBrowser(): GameBrowser; ask(prompt: string
     };
 }
 
+/** The game with the way in that was found: its start, and whether that leads to a match on a server. */
+export function withStart(game: GameDefinition, found: FoundStart): GameDefinition {
+    const { online: _before, ...rest } = game;
+    return { ...rest, start: found.start, startFound: true, ...(found.online ? { online: true } : {}) };
+}
+
 /**
  * A game the person added is played only once its way in is found: a start that stops on a menu has every game of
  * the training played on the menu, and the version learns the menu. Found, the start is saved with the game.
@@ -59,7 +65,10 @@ async function wayIn(library: Library, looks: GameLooks, game: GameDefinition, o
         onLog: log,
         onPhase: (text: string): void => options.onPhase?.(text),
     });
-    const saved: GameDefinition = library.saveGame({ ...game, start: found.start, startFound: true });
+    const saved: GameDefinition = library.saveGame(withStart(game, found));
+    if (found.online) {
+        log("its play is a match on a server: played with the clock running, one game at a time");
+    }
     log(
         found.added
             ? `the way in: ${found.added} step${found.added === 1 ? "" : "s"} added to the start, checked on seed${found.verifiedOn.length === 1 ? "" : "s"} ${found.verifiedOn.join(", ")}` +

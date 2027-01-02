@@ -597,7 +597,15 @@ const PRACTICE: string = `(function () {
             // As in the game: not asked, or where the rules answer no action, the last one stands.
             if (!byId[id]) { id = last !== undefined ? last : actions[0].id; }
             last = id;
-            sim.step(clone(byId[id]), job.tickMs);
+            var act = clone(byId[id]);
+            // A turn by a state field comes to its number, as the player sends it (play/look.ts).
+            if (act.look) {
+                ["x", "y"].forEach(function (axis) {
+                    var v = typeof act.look[axis] === "string" ? state && state[act.look[axis]] : act.look[axis];
+                    act.look[axis] = typeof v === "number" && isFinite(v) ? Math.max(-2000, Math.min(2000, Math.round(v))) : 0;
+                });
+            }
+            sim.step(act, job.tickMs);
             now += job.tickMs;
             raw = clone(sim.raw());
             look();

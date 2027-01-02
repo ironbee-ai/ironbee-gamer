@@ -576,7 +576,7 @@ FILES you may Read (in the current directory):
 ${input.files.map((f: { path: string; what: string }): string => `  - ${f.path}: ${f.what}`).join("\n")}
 
 THE SIMULATION: \`function createSim(raw, random) { … }\` returns an object with
-  - step(action, ms): moves the world on by ms of game time with this action in force (one of ACTIONS, whole: its keys, click, …). Take the game's own step inside it (a frame is 16 ms) where the code moves by the frame;
+  - step(action, ms): moves the world on by ms of game time with this action in force (one of ACTIONS, whole: its keys, click, …; a "look" named by a state field comes as its number of pixels). Take the game's own step inside it (a frame is 16 ms) where the code moves by the frame;
   - raw(): the raw input as it is now, in exactly the format above: every field of it, not only those read today (the rules will be written again and may read others), with the same meaning, sign, units and order; the extractor is run on it as on the page's;
   - score(): the points made since the start (0 at first), counted as the game counts them;
   - over(): true once the game has ended.

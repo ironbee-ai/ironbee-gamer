@@ -1,4 +1,4 @@
-import { actionInput, Drive, DriveInput, DriveScript, otherInput, readDrive } from "../../../src/edge/drive";
+import { actionInput, Drive, DriveInput, DriveScript, MAX_KEYS, otherInput, readDrive } from "../../../src/edge/drive";
 import { ScriptError } from "../../../src/play/sandbox";
 
 const INPUT: DriveInput = { ms: 0, raw: { x: 1 }, watch: null, state: null, score: null, rules: { action: "NOOP", keys: [] }, happenedAt: null };
@@ -18,7 +18,7 @@ describe("readDrive", () => {
     });
 
     it("refuses what is no player's input", () => {
-        for (const bad of ["left", [1], { hold: ["Meta+W"] }, { press: [7] }, { hold: Array.from({ length: 13 }, (_: unknown, i: number): string => `Key${i}`) }, { click: { x: 2, y: 0 } }, { swipe: { from: { x: 0, y: 0 } } }]) {
+        for (const bad of ["left", [1], { hold: ["Meta+W"] }, { press: [7] }, { hold: Array.from({ length: MAX_KEYS + 1 }, (_: unknown, i: number): string => `Key${i}`) }, { click: { x: 2, y: 0 } }, { swipe: { from: { x: 0, y: 0 } } }]) {
             expect((): Drive => readDrive(bad)).toThrow(ScriptError);
         }
     });

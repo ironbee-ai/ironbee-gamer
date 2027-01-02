@@ -1182,9 +1182,9 @@ export class Trainer {
             }
         };
         const runs: Array<{ seed: number; lag?: number }> = this.runsOf(seeds, options);
-        // Live games one at a time: side by side they slow each other.
+        // Live games one at a time: side by side they slow each other (and a match on a server would have several of ours).
         const results: PlayResult[] =
-            options.parallel === false || options.live !== undefined
+            options.parallel === false || options.live !== undefined || game.online
                 ? await runs.reduce(
                     async (acc: Promise<PlayResult[]>, run: { seed: number; lag?: number }): Promise<PlayResult[]> => [...(await acc), await one(run)],
                     Promise.resolve([])
@@ -1377,9 +1377,9 @@ export class Trainer {
             }
         };
         const runs: Array<{ seed: number; lag?: number }> = this.runsOf(seeds, options);
-        // Live games one at a time: side by side they slow each other.
+        // Live games one at a time: side by side they slow each other (and a match on a server would have several of ours).
         const results: PlayResult[] =
-            options.parallel === false || options.live !== undefined
+            options.parallel === false || options.live !== undefined || game.online
                 ? await runs.reduce(
                     async (acc: Promise<PlayResult[]>, run: { seed: number; lag?: number }, index: number): Promise<PlayResult[]> => [...(await acc), await one(run, index)],
                     Promise.resolve([])

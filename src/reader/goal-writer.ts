@@ -154,13 +154,14 @@ export class GoalWriter {
         try {
             await browser.open(request);
             await step({ advanceMs: 0 });
-            if (!android) {
-                // The code helps, it is not needed: a page that gives none is told by its screens.
-                const probe: ProbeResult | undefined = await browser.probe().catch((): undefined => undefined);
-                seen.files = probe ? await collectPageCode(probe, game.url, workDir, this.deps.fetchText).catch((): Seen["files"] => []) : [];
-            }
             for (const s of inputSteps(game.start)) {
                 await step(s);
+            }
+            if (!android) {
+                // Once the start has led to the game: a menu may be another page, or the site's around the game's frame. The
+                // code helps, it is not needed: a page that gives none is told by its screens.
+                const probe: ProbeResult | undefined = await browser.probe({ sources: true }).catch((): undefined => undefined);
+                seen.files = probe ? await collectPageCode(probe, game.url, workDir, this.deps.fetchText).catch((): Seen["files"] => []) : [];
             }
             for (const [i, t] of (android ? APP_TRIES : PAGE_TRIES).entries()) {
                 await step({ ...t.step, advanceMs: TRY_MS });

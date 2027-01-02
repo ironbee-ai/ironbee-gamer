@@ -23,7 +23,8 @@ src/
     router.ts               GameRouter: android-app:// to the device, any other address to the DevTools browser
     grid.ts, png.ts, ui-tree.ts, apk.ts  the screen as the pixel grid; PNG frames; the views' look; an APK's badging
   devtools-plugin/          the game tools, bundled into dist/devtools-plugin/game-tools.mjs (see devtools-plugin.md)
-    page/                   page-side adapters: canvas2d recorder, Phaser dump, PixiJS dump, Cocos dump, Three.js scene dump, pixel grid, probe, seed, animation clock, input counter, timer nudge, clock log replay, boot work counter (decodes, WebAssembly, IndexedDB), session-storage clear
+    page/                   page-side adapters: canvas2d recorder, Phaser dump, PixiJS dump, Cocos dump, Three.js scene dump, pixel grid, probe, seed, animation clock, input counter, timer nudge, quick turns, clock log replay, boot work counter (decodes, WebAssembly, IndexedDB), session-storage clear
+    game-frame.ts           gameFrame: the document the game runs in (the page, or the frame that fills it)
     time.ts                 runGameTime: the frozen clock's game time, the CSS animations following it (animation clock)
   game/
     types.ts                GameDefinition (reach/start/measure), Profile (extractor, rules, actions, timing, tests), FailureWindow
@@ -43,6 +44,7 @@ src/
     plan.ts                 plan mode: slot questions, the PLAN instructions, planInputs (one change per plan)
     film.ts                 a play's recording put back on the game's clock (an .mp4 in its place; ffmpeg)
     rounds.ts               a game waiting between rounds taken on (keys let go, its resume, 3 in a row at most); inputSteps (a start or resume sequence, a holdFrom step's keys let go by the next) — shared with run/check.ts
+    look.ts                 lookOf: an action's turn of the mouse, by a number or a state field
     guard.ts                guardState (advice stripping), stateSignature
     setbacks.ts             what goes wrong while the game goes on (`setbackWhen`), watched for training
     sandbox.ts              Extractor / Predicate / Teacher in isolated V8 contexts

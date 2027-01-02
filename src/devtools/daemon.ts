@@ -209,8 +209,15 @@ function hasInstalledChrome(): boolean {
 }
 
 /**
+ * The screen's own scale, set for the whole browser: on a screen of two pixels a point, a frame of another origin (a
+ * process of its own) took the screen's scale and not the page's, and drew twice its size, half of it out of sight.
+ */
+const SCALE_ARG: string = "--force-device-scale-factor=1";
+
+/**
  * The browser a started daemon runs: the Google Chrome installed on this machine when there is one
- * (a person's browser, with its media codecs). Left out when `base` already sets it.
+ * (a person's browser, with its media codecs), left out when `base` already sets it; and one scale for every frame,
+ * beside the launch arguments `base` has, unless they set it.
  */
 export function browserDefaults(
     base: NodeJS.ProcessEnv,
@@ -219,6 +226,10 @@ export function browserDefaults(
     const defaults: Record<string, string> = {};
     if (base.BROWSER_USE_INSTALLED_ON_SYSTEM === undefined && machine.chromeInstalled) {
         defaults.BROWSER_USE_INSTALLED_ON_SYSTEM = "true";
+    }
+    const args: string = base.BROWSER_LAUNCH_ARGS ?? "";
+    if (!args.includes("--force-device-scale-factor")) {
+        defaults.BROWSER_LAUNCH_ARGS = args.trim() ? `${args},${SCALE_ARG}` : SCALE_ARG;
     }
     return defaults;
 }

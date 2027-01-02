@@ -183,6 +183,16 @@ start was set up and measured there) whose `startFound` is not set (`readyGame`,
   screen too. Play there: the steps are the game's `start`, saved with `startFound: true`. Not: it goes on from where that
   load stands, then checks the next seed (two at most), else the run fails saying so — a start to set by hand.
 
+Where a game offers several modes, the person's words decide (`MODE_RULE`, said to the page reader too): a mode they name is
+taken, online against real people included; when they name none, the one against the computer (practice, bots) where there is
+one. A start that already leads to another mode than the one asked for is not play: the trainer names the step out of it, or
+says `restart` (once), and the way in is looked for from the first screen, the start's loading waits kept.
+
+A mode that is a match on a server (other people in it, or a clock that runs on without the page) cannot be frozen: the
+trainer says `online` on the step that enters it, and the game is opened again with its clock running before that step is
+taken. The start is then saved with `online: true`, and the game is played so everywhere (`openRequest`): never frozen, never
+seeded (a seeded page comes back as the same guest), one game at a time, `Pace.REALTIME` whatever was asked.
+
 A version set up from the screens the old start stopped on stays in the library; the log says so.
 
 An Android game is looked at through Android's own views instead of a page (`android.look`: their text, and where a tap
@@ -207,7 +217,8 @@ viewport? })` — in the UI by itself once the page was looked at, "Try again" a
   nothing is run or parsed) go into `scripts/NN-name.part-MM.js`, listed in the prompt with the words each uses. A
   download stops at 12 MB. Inline scripts go into `inline-N.js`, and the globals the page's own code added. `page.json` also shows, with the code
   around each, the globals the scripts set by name (`globalsSet`) and the options they read from the page's address
-  (`addressOptions`). The scripts are downloaded by this
+  (`addressOptions`). Scripts of the page's (or its game frame's) own origin come as the
+  page fetched them (the probe's `sources`); the others are downloaded by this
   process, whatever the page lists: from the page's own origin (the address the game was added with:
   a game served on this machine reads its own scripts), else only from a public address — `localhost`
   names and loopback, private, shared, link-local (the cloud metadata services), unique-local and

@@ -21,6 +21,10 @@ docs/claude-md/android.md.
   A click's point is a fraction of the game's own element (`clickTarget`, the first canvas), never of the page: a button beside or
   over it is clicked by `clickOn`, a selector (its text for one: `button:has-text("Continue")`), which does nothing while the button is
   not shown (`game_step`'s `ifShown`). The trainer is told both (`pageButtonRule`, prompts.ts).
+- **A turn of the mouse**: an action's `look: { x, y }`, in pixels, once when it is decided: what a game that locks the mouse
+  turns by (a first-person view). Each is a number, or the name of a state field that holds one (`lookOf`, src/play/look.ts: an
+  aim the extractor computes is then one action, not one for each angle); a field that is no number turns nothing, and a
+  decision turns 2,000 pixels at most.
 - **The game's start**: its `start` input steps (`{press, hold, holdFrom, click, clickOn, type, waitMs, advanceMs}`: `clickOn` a
   page element by its selector — a menu's button outside the canvas —, `type` text into what has the focus — a name —,
   both before `press`; `typeFrom` a page expression's text typed after it — a start the seed decides, `window.__ibgamer.seed`

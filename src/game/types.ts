@@ -151,6 +151,12 @@ export interface GameDefinition {
      */
     startFound?: boolean;
     /**
+     * Its play is a match on a server: other people in it, or a clock that is not the page's. It waits for nobody, so the
+     * game is never played with its clock frozen, nor seeded (a seeded page would come back as the same guest), and its
+     * games are played one at a time. Found with the way in (src/reader/start-finder.ts), where the person asked for that mode.
+     */
+    online?: boolean;
+    /**
      * What takes the game on when it waits for the player between rounds (a level's end screen that
      * asks for a click): run as a player would, whenever the score expression reports `waiting`.
      */
@@ -235,6 +241,11 @@ export interface GameAction {
      * points as fractions of the game; several swipes are as many fingers at once (a pinch).
      */
     swipe?: SwipePath | SwipePath[];
+    /**
+     * The mouse moved at every decision this action is in force, in pixels (right and down positive): the turn of a game
+     * that locks the mouse. A number, or the name of a state field that holds one.
+     */
+    look?: { x?: number | string; y?: number | string };
     /**
      * One click on a page element, by its selector (a CSS one, or its text: `button:has-text("Continue")`): a button beside
      * or over the game, where no point of the game's own canvas is. Not shown, nothing is clicked.

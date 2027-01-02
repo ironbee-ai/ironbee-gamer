@@ -5,7 +5,7 @@
  * replaced page starts clean).
  */
 
-import type { CDPSession, Disposable, Page } from "playwright-core";
+import type { CDPSession, Disposable, Frame, Page } from "playwright-core";
 import type { BrowserToolSessionContext } from "./host";
 
 const SESSION_KEY: string = "ibgamer.session";
@@ -55,9 +55,13 @@ export interface GamePageState {
     held: Set<string>;
     /** The mouse button is held down now. */
     pointerDown?: boolean;
+    /** Where the mouse was last moved to (page coordinates). */
+    mouse?: { x: number; y: number };
     read?: string;
     score?: string;
     clickTarget: string;
+    /** The frame the game runs in, once found (game-frame.ts); none: the page itself. */
+    gameFrame?: Frame;
     /** The click target's box, measured at the first click in a document (step.ts). */
     clickBox?: { x: number; y: number; width: number; height: number };
     /** The document the click target's box was measured in (page/inputs.ts's id): another one measures it again. */

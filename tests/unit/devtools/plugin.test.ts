@@ -814,6 +814,14 @@ class InputPage {
     };
     readonly clock: { runFor: (ms: number) => Promise<void> } = { runFor: async (): Promise<void> => {} };
 
+    mainFrame(): unknown {
+        return this;
+    }
+
+    childFrames(): unknown[] {
+        return [];
+    }
+
     deliver(n: number): void {
         for (let i: number = 0; i < n; i++) {
             if (this.lose > 0) {
@@ -848,6 +856,14 @@ class ThrowingClockPage {
 
     isClosed(): boolean {
         return this.closed;
+    }
+
+    mainFrame(): unknown {
+        return this;
+    }
+
+    childFrames(): unknown[] {
+        return [];
     }
 
     async evaluate(): Promise<unknown> {
@@ -1022,6 +1038,11 @@ describe("game_step", (): void => {
         expect(schema.safeParse({ waitMs: 0.5 }).success).toBe(false);
     });
 
+    /** A page without frames: its one document is the page. */
+    function onePage(page: object): object {
+        return Object.assign(page, { mainFrame: (): object => page, childFrames: (): object[] => [] });
+    }
+
     /** A session context on `page` that reads with `read` and `score`, as game_open left them. */
     function readingContext(page: object, read: string, score: string): BrowserToolSessionContext {
         const pageMap: Map<string, unknown> = new Map();
@@ -1033,7 +1054,7 @@ describe("game_step", (): void => {
     it("leaves a read or score that does not compile out of what it asks the page, reported as that part's error: the rest is read", async (): Promise<void> => {
         // A page that compiles what it is asked as the browser does: an expression that does not compile fails whole.
         const scope: vm.Context = vm.createContext({ Date: { now: (): number => 1234 }, game: { frame: [1, 2], score: 7 } });
-        const page: object = { evaluate: async (expression: string): Promise<unknown> => vm.runInContext(expression, scope) };
+        const page: object = onePage({ evaluate: async (expression: string): Promise<unknown> => vm.runInContext(expression, scope) });
         const statements: string = "const s = game.score; ({ over: false, score: s })";
         expect(await new StepGame().handle(readingContext(page, "game.frame", statements), {})).toEqual({
             raw: [1, 2],
@@ -1048,12 +1069,12 @@ describe("game_step", (): void => {
         // What this process's engine refuses a page's newer one may compile (a regular expression's modifiers): the page
         // is asked first, and what it compiles is read.
         const asked: string[] = [];
-        const newer: object = {
+        const newer: object = onePage({
             evaluate: async (expression: string): Promise<unknown> => {
                 asked.push(expression);
                 return asked.length === 1 ? true : { raw: [1, 2], score: { over: false, score: 7 }, clockMs: 1 };
             },
-        };
+        });
         expect(await new StepGame().handle(readingContext(newer, "game.frame", statements), {})).toEqual({ raw: [1, 2], score: { over: false, score: 7 }, clockMs: 1 });
         expect(asked).toHaveLength(2);
         expect(asked[1]).toContain(statements);
@@ -1126,6 +1147,14 @@ describe("game_step", (): void => {
                 },
             };
             readonly clock: { runFor: (ms: number) => Promise<void> } = { runFor: async (): Promise<void> => {} };
+
+            mainFrame(): unknown {
+                return this;
+            }
+
+            childFrames(): unknown[] {
+                return [];
+            }
 
             locator(): { first: () => { boundingBox: () => Promise<Box> } } {
                 return {

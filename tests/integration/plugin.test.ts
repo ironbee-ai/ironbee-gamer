@@ -115,6 +115,7 @@ describeLive("game tools in a DevTools daemon", (): void => {
             "dialogs.html",
             "game-over.html",
             "leaderboard.html",
+            "site.html",
         ]) {
             pages[`/${name}`] = fixture(name);
         }
@@ -126,6 +127,18 @@ describeLive("game tools in a DevTools daemon", (): void => {
                     res.writeHead(200, { "content-type": "text/html" });
                     res.end(pages[at]);
                 }, Number(new URL(req.url ?? "", url).searchParams.get("ms") ?? 0));
+                return;
+            }
+            if (at === "/look.html") {
+                // A game its site lets in by a cookie: its script is refused to anyone else.
+                res.writeHead(200, { "content-type": "text/html", "set-cookie": "letin=1; SameSite=None; Secure" });
+                res.end(fixture("look.html"));
+                return;
+            }
+            if (at === "/look.js") {
+                const letIn: boolean = /letin=1/.test(req.headers.cookie ?? "");
+                res.writeHead(letIn ? 200 : 403, { "content-type": "text/javascript" });
+                res.end(letIn ? fixture("look.js") : "");
                 return;
             }
             if (at === "/slow.js") {
@@ -1084,5 +1097,58 @@ describeLive("game tools in a DevTools daemon", (): void => {
         expect(raw.grid).toMatchObject({ w: 16, h: 8 });
         // Cleared to magenta every frame: every cell reads "f0f".
         expect(new Set(raw.grid.px.match(/.{3}/g) ?? [])).toEqual(new Set(["f0f"]));
+    });
+
+    describe("a game in a frame of another origin, put there by its site's \"Play\"", (): void => {
+        const READ: string = "window.look ? { ...window.look, site: false } : { site: window.site === true, polls: window.polls }";
+        const openSite: () => Promise<void> = async (): Promise<void> => {
+            const game: string = `${otherUrl.replace("127.0.0.1", "localhost")}look.html`;
+            await client.open({ url: `${url}site.html?game=${encodeURIComponent(game)}`, adapters: [Adapter.PROBE], read: READ, clickTarget: "#disc", bootMs: 1_000, viewport: { width: 800, height: 600 } });
+        };
+
+        it("is read, clicked, held and turned in its frame; the site's page is, until it is there", async (): Promise<void> => {
+            const opening: number = Date.now();
+            await openSite();
+            // The site's timers come due every millisecond: thirty of them, which took 8 s and more a second of game time.
+            expect(Date.now() - opening).toBeLessThan(15_000);
+            expect((await client.step({})).raw).toMatchObject({ site: true });
+            await client.step({ clickOn: "#play", advanceMs: 100 });
+            for (let i: number = 0; i < 20 && ((await client.step({})).raw as { site: boolean }).site; i++) {
+                await client.step({ waitMs: 100, advanceMs: 16 });
+            }
+            // As wide as the page is, whatever the screen's scale.
+            expect((await client.step({})).raw).toMatchObject({ site: false, wide: 800, locked: false });
+            await client.step({ hold: ["KeyW"], advanceMs: 160 });
+            expect(((await client.step({ hold: [] })).raw as { steps: number }).steps).toBeGreaterThan(5);
+            // The saved click target (the site's) is not in the frame: its largest canvas is clicked, which locks the mouse.
+            await client.step({ click: true, waitMs: 300, advanceMs: 16 });
+            const before: { yaw: number; pitch: number; locked: boolean } = (await client.step({})).raw as { yaw: number; pitch: number; locked: boolean };
+            expect(before.locked).toBe(true);
+            // Far past the game's own edge, and back, whole; a click then fires where it looks, turning nothing.
+            await client.step({ look: { x: 1_500, y: 40 } });
+            await client.step({ look: { x: -200, y: 0 }, click: { x: 0.1, y: 0.1 }, advanceMs: 16 });
+            const after: { yaw: number; pitch: number; shots: number[][] } = (await client.step({})).raw as { yaw: number; pitch: number; shots: number[][] };
+            expect([after.yaw - before.yaw, after.pitch - before.pitch]).toEqual([1_300, 40]);
+            expect(after.shots).toEqual([[after.yaw, after.pitch]]);
+        });
+
+        it("waits a step's game time out on a clock that was left running", async (): Promise<void> => {
+            await client.open({ url: `${url}look.html`, adapters: [Adapter.PROBE], read: READ, freezeClock: false, bootMs: 300 });
+            const before: StepResult = await client.step({});
+            await client.step({ hold: ["KeyW"], advanceMs: 400, observe: false });
+            const after: StepResult = await client.step({ hold: [] });
+            expect((after.clockMs as number) - (before.clockMs as number)).toBeGreaterThanOrEqual(400);
+            expect((after.clockMs as number) - (before.clockMs as number)).toBeLessThan(2_000);
+        });
+
+        it("is probed there, with the code its site gives to its own page only", async (): Promise<void> => {
+            await openSite();
+            expect((await client.probe()).url).toContain("site.html");
+            await client.step({ clickOn: "#play", waitMs: 500, advanceMs: 100 });
+            const probe = await client.probe({ sources: true });
+            expect(probe.url).toMatch(/localhost:\d+\/look\.html$/);
+            expect(probe.canvases.map((c: { selector?: string }): string | undefined => c.selector)).toEqual(["#small", "#view"]);
+            expect(Object.values(probe.sources ?? {})[0]).toContain("window.look = ");
+        });
     });
 });

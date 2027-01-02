@@ -7,9 +7,12 @@
 import { rawFormat } from "../game/open";
 import { GameAction, GameDefinition, Profile } from "../game/types";
 import { parseJsonObject, TrainerError } from "../train/claude";
+import { MAX_KEYS } from "./drive";
 import { EdgeArea, EdgeCase, EdgeFinding, EdgeResult, EdgeShot, EdgeSpot, EdgeTick, EdgeTry, EdgeVerdict, FindingKind, Severity } from "./types";
 
 export const MAX_CASES: number = 40;
+/** As many in a match on a server, unless a number is asked for: each try is a match other people are in. */
+export const MAX_ONLINE_CASES: number = 12;
 export const MAX_CASE_SECONDS: number = 180;
 const MIN_TICK_MS: number = 16;
 const MAX_TICK_MS: number = 500;
@@ -52,9 +55,10 @@ export interface PlanPromptInput {
 const SCRIPT_RULES: string = `A script is \`function drive(input, memory, info) { … }\`, plain JavaScript in a bare sandbox (no DOM, no console, no window), called once a tick. \`memory\` is an object kept between the ticks of one try. \`input\` is:
   { ms: game time since play began, raw: the raw input, watch: what your watch expression returned, state: the profile's state or null, score: the score reading, rules: { action, keys } — what the game's own rules would do on this tick — or null, happenedAt: the ms at which you said it happened, or null }
 It returns null to leave the tick to the game's rules (they play well: let them bring the game to where your case begins), or an object:
-  hold: ["ArrowLeft"]      keys held from this tick on (the whole list each tick; [] lets every key go)
+  hold: ["ArrowLeft"]      keys held from this tick on (the whole list each tick, ${MAX_KEYS} keys at most, as press; [] lets every key go)
   press: ["KeyR"]          keys pressed and released once, on this tick only
   click: true | {x, y}     one click (fractions of the game's box); pointer: true | {x, y} | false holds or lets go the mouse button
+  look: {x, y}             the mouse moved by so many pixels (right and down positive): the turn of a game that locks the mouse
   rules: true              the rules still hold their keys on this tick, beside your press
   shot: "a few words"      take a picture now (use it for the very moment that matters, a handful at most)
   note: "a few words"      kept with the readings, to explain a tick
@@ -64,6 +68,16 @@ Drive with the readings: look at where things are and steer to them, a tick at a
 
 function noteRule(note: string | undefined): string {
     return note ? `\nThe person who asked for this test adds: "${note}". Take it into account first.\n` : "";
+}
+
+/** Said when the play is a match on a server: what that changes for the tries, and what is owed to the others in it. */
+function onlineRule(game: GameDefinition): string {
+    return game.online
+        ? `
+THIS IS A MATCH ON A SERVER, with other people in it. Its clock runs and waits for nobody: nothing is the same twice, no seed repeats it, a tick may come late, and the connection has a delay. Try what only such a match shows: what this player sees against what the server says (a position pulled back, a hit that does not count, a score or a clock that disagrees), joining in the middle of a match, dying and coming back, the menu while the match goes on, leaving.
+The others came to play. Try nothing that spoils it for them or harms the server: no shooting or blocking teammates on purpose, no chat, no names, no flood of messages, no changed or forged network traffic, no cheating with what a player could not know. What needs that is no case here: it belongs to the mode against the computer.
+`
+        : "";
 }
 
 function filesList(files: Array<{ path: string; what: string }>): string {
@@ -80,14 +94,14 @@ export function planPrompt(input: PlanPromptInput): string {
 
 GAME: ${game.name} — ${game.url}
 How it is played: "${game.goal}"
-${game.score.label ? `The score counts ${game.score.label}.\n` : ""}${noteRule(input.note)}
+${game.score.label ? `The score counts ${game.score.label}.\n` : ""}${noteRule(input.note)}${onlineRule(game)}
 Read these first (in the current directory):
 ${filesList(input.files)}
 Pictures of the game played normally:
 ${shotsList(input.shots)}
 
 RAW INPUT (\`raw\`): ${rawFormat(game)}
-${profile ? `The profile's actions, with their keys: ${JSON.stringify(profile.actions.map((a: GameAction): Record<string, unknown> => ({ id: a.id, description: a.description, ...(a.keys ? { keys: a.keys } : {}), ...(a.click ? { click: a.click } : {}), ...(a.clickOn ? { clickOn: a.clickOn } : {}), ...(a.pointer ? { pointer: a.pointer } : {}) })))}\n` : ""}${profile?.teacher ? "" : "The game has no rules as code: input.rules is null, and your script plays every tick itself (null holds nothing).\n"}Samples of { raw, state, score } from the normal play: ${JSON.stringify(input.samples).slice(0, 7_000)}
+${profile ? `The profile's actions, with their keys: ${JSON.stringify(profile.actions.map((a: GameAction): Record<string, unknown> => ({ id: a.id, description: a.description, ...(a.keys ? { keys: a.keys } : {}), ...(a.click ? { click: a.click } : {}), ...(a.clickOn ? { clickOn: a.clickOn } : {}), ...(a.pointer ? { pointer: a.pointer } : {}), ...(a.look ? { look: a.look } : {}) })))}\n` : ""}${profile?.teacher ? "" : "The game has no rules as code: input.rules is null, and your script plays every tick itself (null holds nothing).\n"}Samples of { raw, state, score } from the normal play: ${JSON.stringify(input.samples).slice(0, 7_000)}
 
 THINK LIKE A TESTER. An edge case is a place where a game is likely to be wrong, or where a player would ask "what if I…?". Cover the areas, and take what this game has:
 - rules: every way to lose and to win; each thing that can be hit, hit from another side; two endings at once; scoring at its limits (none at all, the most, a bonus just missed and just earned)
@@ -290,7 +304,7 @@ export function judgePrompt(input: JudgePromptInput): string {
 
 The game: ${input.understood || input.game.goal}
 How it is played: "${input.game.goal}"
-${noteRule(input.note)}
+${noteRule(input.note)}${input.game.online ? "It is a match on a server with other people in it, its clock running: the normal play was another match, and what the others do differs each time. Readings that come late are the automated player's.\n" : ""}
 THE CASE: ${edge.title}
 How it was tried: ${edge.how}
 A right game: ${edge.expected}

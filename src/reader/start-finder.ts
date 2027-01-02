@@ -59,6 +59,8 @@ export interface FoundStart {
     verifiedOn: number[];
     /** What the trainer said the screen is once played. */
     screen: string;
+    /** The steps lead to a match on a server: it is played with the clock running. */
+    online?: boolean;
 }
 
 /** What the page shows a step's trainer: its text, what can be clicked, the game's own reading. */
@@ -75,6 +77,10 @@ interface Verdict {
     screen: string;
     playing: boolean;
     step?: InputStep;
+    /** In the play of another mode than the one asked for, with no step out of it: the steps are looked for anew. */
+    restart?: boolean;
+    /** What the step leads to, or what is played, is a match on a server (none: the reply does not say). */
+    online?: boolean;
     why: string;
 }
 
@@ -120,8 +126,10 @@ export function lookExpression(gameRead: string | undefined, clickTarget: string
         }
     } catch (e) { out.clickables = []; }
     try {
-        const t = document.querySelector(${JSON.stringify(clickTarget ?? "canvas")});
-        if (t) { const r = t.getBoundingClientRect(); out.target = { selector: ${JSON.stringify(clickTarget ?? "canvas")}, box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } }; } else { out.target = null; }
+        // In a frame (the game's, inside a site's page) that does not have it, clicks land on the largest canvas.
+        const sizeOf = (c) => { const r = c.getBoundingClientRect(); return r.width * r.height; };
+        const t = document.querySelector(${JSON.stringify(clickTarget ?? "canvas")}) || (window !== window.top ? [...document.querySelectorAll('canvas')].sort((a, b) => sizeOf(b) - sizeOf(a))[0] || document.body : null);
+        if (t) { const r = t.getBoundingClientRect(); out.target = { selector: t.matches(${JSON.stringify(clickTarget ?? "canvas")}) ? ${JSON.stringify(clickTarget ?? "canvas")} : selectorOf(t), box: { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } }; } else { out.target = null; }
     } catch (e) { out.target = null; }
     try { const a = document.activeElement; out.focused = a && a !== document.body ? (selectorOf(a) || a.localName) : null; } catch (e) { out.focused = null; }
     ${gameRead
@@ -137,11 +145,15 @@ export function verdictOf(text: string, game: GameDefinition, stepWanted: boolea
     const playing: boolean = raw.playing === true;
     const screen: string = typeof raw.screen === "string" && raw.screen.trim() ? raw.screen.trim() : "unknown";
     const why: string = typeof raw.why === "string" ? raw.why : "";
+    const online: { online?: boolean } = typeof raw.online === "boolean" ? { online: raw.online } : {};
+    if (!playing && stepWanted && raw.restart === true) {
+        return { screen, playing, restart: true, ...online, why };
+    }
     if (playing || !stepWanted || raw.step === null || raw.step === undefined) {
         if (!playing && stepWanted) {
             throw new TrainerError("the reply says the game is not played yet but names no step");
         }
-        return { screen, playing, why };
+        return { screen, playing, ...online, why };
     }
     // A step is checked as a start's step is (keys, a click, a selector, text, times); its game time defaults to a second.
     const asked: Record<string, unknown> = typeof raw.step === "object" ? { ...(raw.step as Record<string, unknown>) } : {};
@@ -157,7 +169,7 @@ export function verdictOf(text: string, game: GameDefinition, stepWanted: boolea
     if (!step.press && !step.click && !step.swipe && !step.clickOn && !step.type && !step.hold && !step.waitMs && !step.advanceMs) {
         throw new TrainerError("the step does nothing");
     }
-    return { screen, playing, step, why };
+    return { screen, playing, step, ...online, why };
 }
 
 /** A step in words, for the log. */
@@ -203,13 +215,29 @@ function howPlayed(game: GameDefinition): string {
     return game.goal ? `"${game.goal}" (the game's own words)` : "nobody has said yet. Tell it from the screens and from what you know of this game";
 }
 
+/**
+ * Which way in, where a game offers several: the one the person asked for (online, against real people, is theirs to
+ * choose: some games can only be tested so); nothing said, the one against the computer, which nobody else is in.
+ */
+export const MODE_RULE: string =
+    "Where the game offers several modes, the words on how it is played decide: a mode they name (online, against other people, included) is the one to take. " +
+    "When they name none, take the one against the computer (practice, bots, single player, offline) where there is one.";
+
+/** Asked with every screen: a match on a server does not wait, so it is not entered with the clock frozen. */
+const ONLINE_RULE: string =
+    '"online": true when your step enters a match on a server (against other people, or one that runs on without this page), or when such a match is what is being played; false when not. Say it on the step that enters it, before it is entered: the game is then opened again with its clock left running.';
+
+/** Said while the way in is looked for: the start may have gone into another mode than the one asked for. */
+const OTHER_MODE: string =
+    'In play, but in another mode than the one those words name: that is not the play asked for. Reply "playing": false with the step that leads out of it, or, when no step does, "restart": true and "step": null: the game is opened again from its first screen, without the steps so far.';
+
 function stepPrompt(game: GameDefinition, steps: InputStep[], added: number, look: Look, reading: unknown, shot: string, history: string[], problem: string | undefined): string {
     return `You are getting an automated player of a browser game past everything that comes before the game is played: a title screen, a "press start", menus (new game, an episode, a level, a difficulty — take the first or the default one: "normal", not the hardest), a name or nickname to type (type "Player" when one is needed), a loading screen to wait out, a tutorial or a dialog to close, a click the game needs to take the keyboard or the mouse.
 
 GAME: ${game.name} — ${game.url}
 How it is played: ${howPlayed(game)}
 
-The game is opened with its clock frozen: time moves only by the steps. Steps so far (${steps.length}, ${added} of them yours): ${steps.length ? steps.map((s: InputStep, i: number): string => `\n  ${i + 1}. ${describeStep(s)}`).join("") : "none"}
+${game.online ? "The game's clock runs: it is a match on a server, which goes on while you look." : "The game is opened with its clock frozen: time moves only by the steps."} Steps so far (${steps.length}, ${added} of them yours): ${steps.length ? steps.map((s: InputStep, i: number): string => `\n  ${i + 1}. ${describeStep(s)}`).join("") : "none"}
 ${history.length ? `What the screens were: ${history.join(" → ")}\n` : ""}${problem ? `\nYOUR LAST STEP FAILED: ${problem}\n` : ""}
 NOW — Read the screenshot ./${shot} (what the page shows), and:
 - the page's text: ${JSON.stringify(look.text ?? "")}
@@ -218,10 +246,13 @@ NOW — Read the screenshot ./${shot} (what the page shows), and:
 - the game's own reading (what the player will be shown): ${JSON.stringify(look.game ?? null).slice(0, MAX_READING_CHARS)}
 - its score reading: ${JSON.stringify(reading ?? null)}
 
-Is the game being PLAYED now — the player controls what the game is about (a character, a car, a piece, a crosshair) and the game answers the controls above? A title, a menu, an episode or difficulty select, a name entry, a loading screen, an intro, a pause screen or a "click to play" overlay is NOT play.
+${MODE_RULE}
+
+Is the game being PLAYED now — the player controls what the game is about (a character, a car, a piece, a crosshair) and the game answers the controls above? A title, a menu, an episode or difficulty select, a name entry, a loading screen, an intro, a pause screen or a "click to play" overlay is NOT play. ${OTHER_MODE}
 
 Reply with ONLY a JSON object, no prose:
-{"screen": "<what the screen is, in a few words>", "playing": true | false, "step": <the next input when not playing, else null>, "why": "<one sentence>"}
+{"screen": "<what the screen is, in a few words>", "playing": true | false, "step": <the next input when not playing, else null>, "online": true | false, "why": "<one sentence>"}
+${ONLINE_RULE}
 A step is ONE input and the game time after it (a menu answers in a second; a loading screen wants "waitMs": 3000 and "advanceMs": 3000 — real time first, for what loads, then game time):
 - keys pressed and released: {"press": ["Enter"], "advanceMs": 1000} (key names: Enter, Space, Escape, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Tab, a single letter or digit, …) — the keyboard first in a menu drawn on the canvas;
 - a click on the game's canvas: {"click": {"x": 0.5, "y": 0.6}, "advanceMs": 1000} (x, y: fractions of the canvas box above, from its top left);
@@ -244,10 +275,13 @@ NOW — Read the screenshot ./${shot} (the phone's screen), and:
 - the views a tap can aim at, each with where it is (x, y: fractions of the screen from its top left): ${JSON.stringify(look.clickables ?? [])}
 - what has the focus: ${JSON.stringify(look.focused ?? null)}
 
-Is the game being PLAYED now — the player controls what the game is about (a character, a car, a piece) and the game answers the controls? A splash, a title, a menu, a level select, a dialog, a sign-in, a name entry, a loading screen, an intro, an ad or a "tap to play" screen is NOT play.
+${MODE_RULE}
+
+Is the game being PLAYED now — the player controls what the game is about (a character, a car, a piece) and the game answers the controls? A splash, a title, a menu, a level select, a dialog, a sign-in, a name entry, a loading screen, an intro, an ad or a "tap to play" screen is NOT play. ${OTHER_MODE}
 
 Reply with ONLY a JSON object, no prose:
-{"screen": "<what the screen is, in a few words>", "playing": true | false, "step": <the next input when not playing, else null>, "why": "<one sentence>"}
+{"screen": "<what the screen is, in a few words>", "playing": true | false, "step": <the next input when not playing, else null>, "online": true | false, "why": "<one sentence>"}
+${ONLINE_RULE}
 A step is ONE input and the game time after it (a menu answers in a second; a loading screen wants "waitMs": 3000 and "advanceMs": 3000 — real time first, for what loads, then game time):
 - a tap on the screen: {"click": {"x": 0.5, "y": 0.6}, "advanceMs": 1000} (x, y: fractions of the screen from its top left — a view's "at" above, or where the screenshot shows the button);
 - a swipe (a page of a tutorial, a carousel): {"swipe": {"from": {"x": 0.8, "y": 0.5}, "to": {"x": 0.2, "y": 0.5}, "ms": 200}, "advanceMs": 1000};
@@ -274,7 +308,8 @@ export class StartFinder {
     constructor(private readonly deps: StartFinderDeps) {}
 
     async find(options: FindStartOptions): Promise<FoundStart> {
-        const { game, workDir } = options;
+        const { workDir } = options;
+        let game: GameDefinition = options.game;
         mkdirSync(workDir, { recursive: true });
         const log: (line: string) => void = (line: string): void => options.onLog?.(line);
         const seeds: number[] = [game.trainSeeds?.[0] ?? 101, ...(game.testSeeds ?? [1001, 2002]).slice(0, VERIFY_SEEDS)];
@@ -285,17 +320,27 @@ export class StartFinder {
             return base.android ? { ...base, android: { ...base.android, look: true } } : { ...base, read: lookExpression(base.read, game.clickTarget) };
         };
         const steps: InputStep[] = [...(game.start ?? [])];
-        const own: number = steps.length;
+        let own: number = steps.length;
+        let restarted: boolean = false;
         const verifiedOn: number[] = [];
         let shotNo: number = 0;
         let browser: GameBrowser = this.deps.openBrowser();
-        try {
-            options.onPhase?.("finding the way into the game");
-            await browser.open(request(seeds[0]));
+        /** The game from a fresh load, the steps so far run back to back as a start runs. */
+        const load: (seed: number) => Promise<void> = async (seed: number): Promise<void> => {
+            await browser.open(request(seed));
             for (const s of inputSteps(steps)) {
                 this.stopped(options.signal);
                 await browser.step(s);
             }
+        };
+        const reload: (seed: number) => Promise<void> = async (seed: number): Promise<void> => {
+            await browser.close();
+            browser = this.deps.openBrowser();
+            await load(seed);
+        };
+        try {
+            options.onPhase?.("finding the way into the game");
+            await load(seeds[0]);
             const history: string[] = [];
             let problem: string | undefined;
             for (let check: number = 0; ; ) {
@@ -323,10 +368,38 @@ export class StartFinder {
                     problem = undefined;
                     screen = verdict.screen;
                     history.push(screen);
+                    // No longer one only where it is settled (played, or looked for anew): a loading screen on the way says little.
+                    const settled: boolean = verdict.playing || verdict.restart === true;
+                    const online: boolean = verdict.online === true || (game.online === true && !(settled && verdict.online === false));
+                    if (online !== (game.online === true)) {
+                        const { online: _was, ...rest } = game;
+                        game = online ? { ...rest, online: true } : rest;
+                        if (online && !verdict.playing && !verdict.restart) {
+                            // Said on the step that enters it: the same screen once more, the clock running, then the step.
+                            log(`  ${screen}: the way in leads to a match on a server, opened again with the clock running`);
+                            await reload(seeds[0]);
+                            history.pop();
+                            continue;
+                        }
+                    }
                     if (verdict.playing) {
                         log(`  the trainer says the game is played: ${screen}${verdict.why ? ` (${verdict.why})` : ""}`);
                         playShot = shot;
                         break;
+                    }
+                    if (verdict.restart) {
+                        if (restarted) {
+                            throw new TrainerError(`no way into the mode the game's words ask for: twice the steps led to "${screen}". Set its start by hand`);
+                        }
+                        restarted = true;
+                        log(`  ${screen}: not the mode asked for${verdict.why ? ` (${verdict.why})` : ""}, looking for the way in from the first screen`);
+                        // What the start waits for before its first input (the page's loading) is kept.
+                        const first: number = steps.findIndex((s: InputStep): boolean => Object.keys(s).some((k: string): boolean => k !== "waitMs" && k !== "advanceMs"));
+                        steps.splice(first < 0 ? 0 : first);
+                        own = steps.length;
+                        history.length = 0;
+                        await reload(seeds[0]);
+                        continue;
                     }
                     if (steps.length - own >= MAX_START_STEPS) {
                         throw new TrainerError(`no way into the game's play in ${MAX_START_STEPS} steps: the screen is still "${screen}" — set its start by hand`);
@@ -350,13 +423,7 @@ export class StartFinder {
                 }
                 const seed: number = seeds[1 + check++];
                 options.onPhase?.(`checking the way into the game on a fresh load (seed ${seed})`);
-                await browser.close();
-                browser = this.deps.openBrowser();
-                await browser.open(request(seed));
-                for (const s of inputSteps(steps)) {
-                    this.stopped(options.signal);
-                    await browser.step(s);
-                }
+                await reload(seed);
                 const seen: StepResult = await browser.step({ advanceMs: 0 });
                 const shot: string = await this.shoot(browser, workDir, `start-check-${seed}`);
                 const prompt: string = verifyPrompt(game, steps, playShot, (seen.raw ?? {}) as Look, shot, seed);
@@ -365,7 +432,7 @@ export class StartFinder {
                 if (verdict.playing) {
                     verifiedOn.push(seed);
                     log(`  checked on a fresh load (seed ${seed}): ${verdict.screen}`);
-                    return { start: steps, added: steps.length - own, verifiedOn, screen };
+                    return { start: steps, added: steps.length - own, verifiedOn, screen, ...(game.online ? { online: true } : {}) };
                 }
                 // Not reached run back to back: gone on from where this load stands, then checked on the next seed.
                 log(`  on a fresh load (seed ${seed}) the steps stop at: ${verdict.screen} — going on from there`);

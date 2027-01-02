@@ -21,7 +21,7 @@
 
 import { randomUUID } from "crypto";
 import { GameBrowser, RecordingStopped } from "../devtools/client";
-import { androidPackageOf, OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
+import { androidPackageOf, LookMove, OpenRequest, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
 import { ChoiceAnswer, DecisionEngine, EngineImage, InvalidAnswerError, Question, validateChoice } from "../engine";
 import { liveFloorMs, pausedTickMs } from "../game/configs";
 import { Mark } from "../edge/clip";
@@ -31,6 +31,7 @@ import { sleep } from "../util/time";
 import { onGameClock } from "./film";
 import { guardState, GuardResult, stateSignature } from "./guard";
 import { latencyAt, stepTimeAt } from "./latency";
+import { lookOf } from "./look";
 import { planInputs, planInstructions, planQuestionId, TimedInput } from "./plan";
 import { inputSteps, Resumes } from "./rounds";
 import { ExtractInfo, Extractor, PendingInput, Predicate, ScriptError } from "./sandbox";
@@ -376,7 +377,9 @@ export class Player {
         private readonly engine: DecisionEngine
     ) {}
 
-    async play(options: PlayOptions): Promise<PlayResult> {
+    async play(asked: PlayOptions): Promise<PlayResult> {
+        // A match on a server waits for no decision, whatever the pace asked for.
+        const options: PlayOptions = asked.game.online && asked.pace !== Pace.REALTIME ? { ...asked, pace: Pace.REALTIME, simulatedLag: undefined } : asked;
         const episodes: EpisodeResult[] = [];
         let videoPath: string | undefined;
         let recording: boolean = false;
@@ -777,8 +780,10 @@ export class Player {
             };
 
             const play: (action: GameAction) => Promise<void> = async (action: GameAction): Promise<void> => {
+                const turn: LookMove | undefined = lookOf(action, current.state);
                 await step({
                     hold: action.keys ?? [],
+                    ...(turn ? { look: turn } : {}),
                     ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                     ...(action.click ? { click: action.click } : {}),
                     ...(action.swipe ? { swipe: action.swipe } : {}),
@@ -1040,8 +1045,11 @@ export class Player {
 
                     // Input: the action's keys (and pointer) held — held again, they stay down — and a click only when
                     // just decided: a decision that stands (unasked, or no answer that was an action) does not click again.
+                    const turn: LookMove | undefined = lookOf(action, current.state);
                     input = {
                         hold: action.keys ?? [],
+                        // A turn goes on for as long as its action stands, as a held key does.
+                        ...(turn ? { look: turn } : {}),
                         ...(action.pointer || pointerHeld ? { pointer: action.pointer ?? false } : {}),
                         ...(action.click && answer ? { click: action.click } : {}),
                         // A swipe as a click: only when just decided.

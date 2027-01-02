@@ -5,8 +5,9 @@
  * a script reaches the game through a player's inputs only.
  */
 
-import { ClickPoint, PointerHold, StepRequest, SwipePath } from "../devtools/protocol";
+import { ClickPoint, LookMove, PointerHold, StepRequest, SwipePath } from "../devtools/protocol";
 import { GameAction } from "../game/types";
+import { lookOf, MAX_LOOK_PX } from "../play/look";
 import { Extractor, ScriptError } from "../play/sandbox";
 
 /** What a script is given each tick. */
@@ -39,7 +40,8 @@ export interface Drive {
 
 /** A key as Playwright names one: a code or a name, or one printable character. No combination ("Meta+W"). */
 const KEY: RegExp = /^(?:[A-Za-z][A-Za-z0-9]{0,19}|[\x21-\x7e])$/;
-const MAX_KEYS: number = 12;
+/** The most keys one tick holds, or presses: more than two hands', for a case that leans on the keyboard. */
+export const MAX_KEYS: number = 24;
 const MAX_WORDS: number = 200;
 
 function keysOf(value: unknown, field: string): string[] | undefined {
@@ -84,7 +86,21 @@ export function readDrive(value: unknown): Drive {
         const s: Record<string, unknown> = v.swipe as Record<string, unknown>;
         swipe = { from: pointOf(s.from, "swipe.from"), to: pointOf(s.to, "swipe.to"), ...(typeof s.ms === "number" && s.ms > 0 && s.ms <= 2_000 ? { ms: Math.round(s.ms) } : {}) };
     }
-    const own: boolean = hold !== undefined || click !== undefined || pointer !== undefined || swipe !== undefined;
+    let look: LookMove | undefined;
+    if (v.look) {
+        const l: Record<string, unknown> = v.look as Record<string, unknown>;
+        const far: (d: unknown) => number = (d: unknown): number => {
+            if (d === undefined) {
+                return 0;
+            }
+            if (typeof d !== "number" || !(Math.abs(d) <= MAX_LOOK_PX)) {
+                throw new ScriptError(`look must be { x, y } in pixels, at most ${MAX_LOOK_PX} either way`);
+            }
+            return Math.round(d);
+        };
+        look = { x: far(l.x), y: far(l.y) };
+    }
+    const own: boolean = look !== undefined || hold !== undefined || click !== undefined || pointer !== undefined || swipe !== undefined;
     const happened: string | undefined = v.happened === true ? "it happened" : wordsOf(v.happened);
     const shot: string | undefined = v.shot === true ? "asked for" : wordsOf(v.shot);
     const note: string | undefined = wordsOf(v.note);
@@ -97,6 +113,7 @@ export function readDrive(value: unknown): Drive {
             ...(click ? { click } : {}),
             ...(pointer !== undefined ? { pointer } : {}),
             ...(swipe ? { swipe } : {}),
+            ...(look ? { look } : {}),
         },
         ...(happened ? { happened } : {}),
         ...(shot ? { shot } : {}),
@@ -106,9 +123,11 @@ export function readDrive(value: unknown): Drive {
 }
 
 /** The keys and the pointer of an action of the game's profile, as a tick's input (`fresh`: just decided, even the same again, so its click lands). */
-export function actionInput(action: GameAction | undefined, fresh: boolean): StepRequest {
+export function actionInput(action: GameAction | undefined, fresh: boolean, state?: unknown): StepRequest {
+    const turn: LookMove | undefined = lookOf(action, state);
     return {
         hold: action?.keys ?? [],
+        ...(turn ? { look: turn } : {}),
         ...(action?.pointer ? { pointer: action.pointer } : {}),
         ...(action?.click && fresh ? { click: action.click } : {}),
         ...(action?.swipe && fresh ? { swipe: action.swipe } : {}),
@@ -132,6 +151,9 @@ export function otherInput(input: StepRequest): string | undefined {
     }
     if (input.swipe) {
         parts.push("swipe");
+    }
+    if (input.look) {
+        parts.push(`mouse moved ${input.look.x}, ${input.look.y}`);
     }
     return parts.length ? parts.join(", ") : undefined;
 }

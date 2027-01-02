@@ -8,11 +8,12 @@
  */
 
 import { GameBrowser } from "../devtools/client";
-import { ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
+import { LookMove, ScoreReading, StepRequest, StepResult } from "../devtools/protocol";
 import { pausedTickMs } from "../game/configs";
 import { openRequest } from "../game/open";
 import { GameAction, GameDefinition, Profile } from "../game/types";
 import { guardState } from "../play/guard";
+import { lookOf } from "../play/look";
 import { inputSteps, Resumes } from "../play/rounds";
 import { Extractor, Teacher } from "../play/sandbox";
 
@@ -138,12 +139,14 @@ async function playOnce(browser: GameBrowser, game: GameDefinition, profile: Pro
         }
         // The rules decide (the idle first action without them): the same frames give the same inputs.
         let action: GameAction | undefined = profile?.actions[0];
+        let turn: LookMove | undefined;
         if (profile && extractor && teacher) {
             try {
                 const state: unknown = guardState(extractor.extract(seen.raw, { lagMs: 0, nowMs: gameMs }), ids).state;
                 const p: Record<string, number> = teacher.label(state);
                 const choice: string = ids.reduce((best: string, id: string): string => (p[id] > p[best] ? id : best), ids[0]);
                 action = profile.actions.find((a: GameAction): boolean => a.id === choice) ?? action;
+                turn = lookOf(action, state);
             } catch {
                 // a frame the scripts cannot read: the idle action, the same in both plays
             }
@@ -151,6 +154,7 @@ async function playOnce(browser: GameBrowser, game: GameDefinition, profile: Pro
         played.choices.push(action?.id ?? "");
         const input: StepRequest = {
             ...(action ? { hold: action.keys ?? [] } : {}),
+            ...(turn ? { look: turn } : {}),
             // The pointer as the player sends it: held while a pointer action is in force, let go when another is.
             ...(action?.pointer || pointerHeld ? { pointer: action?.pointer ?? false } : {}),
             ...(action?.click && action.id !== last ? { click: action.click } : {}),

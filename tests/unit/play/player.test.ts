@@ -87,6 +87,14 @@ describe("Player watched", (): void => {
     });
 });
 
+describe("Player in a match on a server", (): void => {
+    it("plays with the clock running whatever the pace asked for: the match waits for no decision", async (): Promise<void> => {
+        const { result, browser } = await play({ game: { ...fakeGameDefinition(), online: true }, browser: new RealtimeFakeGame(), seconds: 0.3 });
+        expect(browser.opened[0]).toMatchObject({ freezeClock: false });
+        expect(result.episodes[0].decisions).toBeGreaterThan(1);
+    });
+});
+
 describe("Player in real time", (): void => {
     const gaps = (ticks: TickEvent[]): number[] => ticks.filter((t: TickEvent): boolean => t.asked).map((t: TickEvent, i: number, a: TickEvent[]): number => (i ? t.gameMs - a[i - 1].gameMs : 0)).slice(1);
 

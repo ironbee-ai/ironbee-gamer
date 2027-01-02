@@ -20,10 +20,13 @@ empty, no case is given, or `cases` (else `MAX_CASES`) is reached.
    script on the first ticks; what fails is written again once.
 3. **The tries**, one after the other, each a fresh load. The script (drive.ts) runs once a tick in the sandbox:
    `null` leaves the tick to the rules (they bring the game to where the case begins), else it holds, presses, clicks,
-   points, asks for a picture, says `happened`. `readDrive` takes a player's inputs only. Before each picture the page's
+   points, turns the mouse (`look`), asks for a picture, says `happened`. `readDrive` takes a player's inputs only. Before each picture the page's
    loads are waited for (`game_step`'s `settle`, 3 s at most): game time runs faster than the network, and a logo still coming was
    once a fault. A case may name a seed, a finer
    tick, another window size, or go on past the game's end (`afterOver`).
+   A match on a server (`online`) is tried with its clock running: a try's game time is the time that passed, 12 cases at most
+   unless a number is asked for (each is a match other people are in), and the plan is told to try what only such a match
+   shows and nothing that spoils it for the others (`onlineRule`).
 4. **Again**: the scripts that never said it happened, or said so when the judge sees it had not (`missed`), are written again from their readings and tried once more, or the
    trainer says why the game never lets it happen.
 5. **A second look**: each case with a finding is tried once more; a finding carries `again` (seen twice or not).

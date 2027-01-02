@@ -26,7 +26,7 @@ import { TrainerError } from "../train/claude";
 import { sleep } from "../util/time";
 import { cutClip, clipWindow, isChoppy, Mark, stillOf, TryVideo } from "./clip";
 import { actionInput, Drive, DriveInput, DriveScript, otherInput } from "./drive";
-import { againOf, againPrompt, EdgePlan, Judgement, judgementOf, judgePrompt, LookedAt, MAX_CASES, planOf, planPrompt, Repair, repairOf, repairPrompt, spotOf, spotPrompt } from "./prompts";
+import { againOf, againPrompt, EdgePlan, Judgement, judgementOf, judgePrompt, LookedAt, MAX_CASES, MAX_ONLINE_CASES, planOf, planPrompt, Repair, repairOf, repairPrompt, spotOf, spotPrompt } from "./prompts";
 import { withoutLow, writeReport } from "./report";
 import { EdgeArea, EdgeCase, EdgeClip, EdgeFinding, EdgeReport, EdgeResult, EdgeShot, EdgeTick, EdgeTry, EdgeVerdict, FindingKind, Severity } from "./types";
 
@@ -231,7 +231,7 @@ export class EdgeTester {
 
             // Round after round: the trainer says itself how many cases the game has, and each round is planned from what
             // the ones before found. Asked for a number, it stops there.
-            const most: number = options.cases ?? MAX_CASES;
+            const most: number = options.cases ?? (game.online ? MAX_ONLINE_CASES : MAX_CASES);
             for (let round: number = 1; all.cases.length < most; round++) {
                 this.round = round;
                 this.enter(options, report, 1);
@@ -587,7 +587,7 @@ export class EdgeTester {
             if (!browser || !folder || !dir || out.shots.length >= MAX_SHOTS) {
                 return;
             }
-            if (loadsInRealTime) {
+            if (loadsInRealTime && !game.online) {
                 await browser.step({ settle: true, observe: false }).catch((): undefined => undefined);
             }
             const file: string | undefined = await browser.screenshot(folder, `shot-${out.shots.length + 1}`).catch((): undefined => undefined);
@@ -635,6 +635,8 @@ export class EdgeTester {
             const every: number = Math.max(4_000, (edge.seconds * 1_000) / 5);
             const due: Array<{ ms: number; label: string }> = [];
             const startedAt: number = Date.now();
+            /** A match on a server: its game time is the time that has passed, a tick what is left of it. */
+            const online: boolean = game.online === true;
             let paced: { wallMs: number; gameMs: number } = { wallMs: startedAt, gameMs: 0 };
             let nextShot: number = every;
             let endMs: number = edge.seconds * 1_000;
@@ -644,8 +646,11 @@ export class EdgeTester {
             let sampled: number = 0;
             while (out.gameMs < endMs) {
                 this.stopped(options.signal);
-                const slow: boolean = recording && how.slowAt?.(out.happenedAtMs).some((at: number): boolean => out.gameMs >= at - SLOW_BEFORE_MS && out.gameMs <= at + SLOW_AFTER_MS) === true;
-                if (slow || how.realTime) {
+                if (online) {
+                    out.gameMs = Date.now() - startedAt;
+                }
+                const slow: boolean = !online && recording && how.slowAt?.(out.happenedAtMs).some((at: number): boolean => out.gameMs >= at - SLOW_BEFORE_MS && out.gameMs <= at + SLOW_AFTER_MS) === true;
+                if (slow || (how.realTime && !online)) {
                     const dueAt: number = paced.wallMs + (out.gameMs - paced.gameMs) / (slow ? SLOW_PACE : 1);
                     await (this.deps.sleep ?? sleep)(Math.max(0, dueAt - Date.now()));
                 }
@@ -668,7 +673,7 @@ export class EdgeTester {
                 if (resume.length > 0) {
                     for (const s of resume) {
                         noteError((await browser.step(s)).pageError);
-                        out.gameMs += s.advanceMs ?? 0;
+                        out.gameMs = online ? Date.now() - startedAt : out.gameMs + (s.advanceMs ?? 0);
                     }
                     pointerHeld = false;
                     last = undefined;
@@ -725,7 +730,7 @@ export class EdgeTester {
                     }
                     nextShot += every;
                 }
-                const own: StepRequest = drive.rules && teacher ? { ...actionInput(action, answered), ...(drive.input.press ? { press: drive.input.press } : {}) } : { hold: [], ...drive.input };
+                const own: StepRequest = drive.rules && teacher ? { ...actionInput(action, answered, state), ...(drive.input.press ? { press: drive.input.press } : {}) } : { hold: [], ...drive.input };
                 last = drive.rules && teacher ? action?.id : undefined;
                 const other: string | undefined = otherInput(own);
                 out.ticks.push({
@@ -752,9 +757,9 @@ export class EdgeTester {
                     break;
                 }
                 const pointing: boolean = own.pointer !== undefined && own.pointer !== false;
-                noteError((await browser.step({ ...own, ...(pointerHeld && !pointing ? { pointer: false } : {}), advanceMs: tickMs, observe: false })).pageError);
+                noteError((await browser.step({ ...own, ...(pointerHeld && !pointing ? { pointer: false } : {}), advanceMs: online ? Math.max(0, out.gameMs + tickMs - (Date.now() - startedAt)) : tickMs, observe: false })).pageError);
                 pointerHeld = pointing;
-                out.gameMs += tickMs;
+                out.gameMs = online ? Date.now() - startedAt : out.gameMs + tickMs;
                 if (drive.done) {
                     break;
                 }

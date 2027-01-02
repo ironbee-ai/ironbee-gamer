@@ -38,7 +38,8 @@ export interface RecordingStopped {
 export interface GameBrowser {
     open(request: OpenRequest): Promise<OpenResult>;
     step(request: StepRequest): Promise<StepResult>;
-    probe(): Promise<ProbeResult>;
+    /** What draws the page the game runs in; with `sources`, the text of its own origin's scripts too. */
+    probe(options?: { sources?: boolean }): Promise<ProbeResult>;
     spriteCrops(keys: string[]): Promise<SpriteCropsResult>;
     /** Saves what the screen shows as a PNG in `dir`; returns its path. */
     screenshot(dir: string, name: string): Promise<string | undefined>;
@@ -117,8 +118,8 @@ export class DevtoolsClient implements GameBrowser {
         return this.call<StepResult>(GameTool.STEP, request);
     }
 
-    probe(): Promise<ProbeResult> {
-        return this.call<ProbeResult>(GameTool.PROBE, {});
+    probe(options: { sources?: boolean } = {}): Promise<ProbeResult> {
+        return this.call<ProbeResult>(GameTool.PROBE, options);
     }
 
     spriteCrops(keys: string[]): Promise<SpriteCropsResult> {

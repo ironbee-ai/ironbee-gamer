@@ -121,6 +121,22 @@ describe("EdgeTester", () => {
         return report.results.find((r: EdgeResult): boolean => r.id === id) as EdgeResult;
     }
 
+    it("tries a match on a server with its clock running: unseeded, its game time the time that passed, the others in it thought of", async () => {
+        const asked: ReturnType<typeof trainer> = trainer({ plan: { understood: "A match.", cases: [{ id: "wait", title: "Waits", script: "function drive(i) { return i.ms > 300 ? { happened: 'waited', done: true } : { hold: [] }; }", seconds: 1, afterSeconds: 0 }], more: [] } });
+        class Served extends TestedGame {
+            override async step(request: StepRequest): Promise<StepResult> {
+                await new Promise((r: (v: unknown) => void): unknown => setTimeout(r, request.advanceMs ?? 0));
+                return super.step(request);
+            }
+        }
+        const report: EdgeReport = await new EdgeTester({ openBrowser: (): TestedGame => new Served(), ask: asked.ask }).test({ game: { ...fakeGameDefinition(), online: true }, profile, workDir: dir, cases: 1, maxSeconds: 1 });
+        expect(result(report, "wait").happenedAtMs).toBeGreaterThan(300);
+        const played: TestedGame[] = TestedGame.games.filter((g: TestedGame): boolean => g.sent.length > 0);
+        expect(played.every((g: TestedGame): boolean => g.opened[0].freezeClock === false && g.opened[0].seed === undefined)).toBe(true);
+        // A tick is what is left of it: never more than the tick, and the whole no longer than the clock.
+        expect(asked.prompts.find((p: string): boolean => p.includes("THINK LIKE A TESTER"))).toContain("Try nothing that spoils it for them");
+    });
+
     it("plays normally, tries each case from a fresh load, judges it from its pictures and keeps the report", async () => {
         const asked: ReturnType<typeof trainer> = trainer({ plan: { understood: "A runner.", watch: "window.fake.t", cases: [{ id: "crash", title: "Runs into it", script: CRASH, seconds: 5 }], more: ["Something else"] } });
         const phases: string[] = [];
