@@ -27,6 +27,7 @@ import { validateGame } from "../game/validate";
 import { inputSteps } from "../play/rounds";
 import { parseJsonObject, TrainerError } from "../train/claude";
 import { addressOptions, CodePart, Found, gameCode, GameCode, globalsSet, isLibraryFile, layOut, MAX_GAME_CHARS } from "./bundle";
+import { MODE_RULE } from "./start-finder";
 
 import { lookup, LookupAddress, LookupOptions } from "dns";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
@@ -407,7 +408,7 @@ Find where the game keeps its state — a global game object, the current scene 
 - "read": ONE expression (an arrow function called at once, (() => { ... })(), is fine) evaluated in the page with no arguments. It returns a small plain JSON object (no functions, no cycles, no DOM nodes; well under 5000 characters): what a player sees and needs in order to play — what the player controls, the things that matter around it (kind, position, size, velocity where the code knows it), the score, whether the game is over, and which screen is shown (menu, playing, game over). Use the game's own units and say which way the axes run. It must never throw: before the game is running (still loading, on a menu) return { playing: false, screen: "<which>" }. It only reads: it must not change the game.
 - "format": the shape of what it returns, in one or two sentences, for the one who writes the player's rules from it.
 - "score": ONE expression returning { over: <boolean>, score: <number> } for the game in play — that object at every reading, never null or a bare number —, when the page keeps a score and a game-over state; null if you cannot tell. It is what every version of the player is measured by, over about a minute of play, so a better minute must read higher: where the game's own count moves only a few times in that time (laps, checkpoints, levels, rounds), add how far the player is towards its next step, as a fraction from 0 to under 1, when the code knows it. It never falls because of play that went well.
-- "start": what a player does to begin a game (when it is played on another page this one leads to, the steps that lead there), if the code says (a key the menu waits for, a button to click), as input steps: [{"press": ["Space"], "advanceMs": 500}] or [{"click": {"x": 0.5, "y": 0.6}, "advanceMs": 500}] (x, y: fractions of the page's largest canvas, where the clicks land — of the page body when it has none), or, for a button that is a page element (an HTML menu), [{"clickOn": "#play", "advanceMs": 1000}] (a CSS selector that finds it, taken from the code or the page), or [{"waitMs": 3000, "advanceMs": 1000}] for what loads — as many steps as the way into play takes, menus and loading screens included; [] when it starts by itself, null when you cannot tell.
+- "start": what a player does to begin a game (when it is played on another page this one leads to, the steps that lead there), if the code says (a key the menu waits for, a button to click), as input steps: [{"press": ["Space"], "advanceMs": 500}] or [{"click": {"x": 0.5, "y": 0.6}, "advanceMs": 500}] (x, y: fractions of the page's largest canvas, where the clicks land — of the page body when it has none), or, for a button that is a page element (an HTML menu), [{"clickOn": "#play", "advanceMs": 1000}] (a CSS selector that finds it, taken from the code or the page), or [{"waitMs": 3000, "advanceMs": 1000}] for what loads — as many steps as the way into play takes, menus and loading screens included; [] when it starts by itself, null when you cannot tell. ${MODE_RULE}
 - "goal": how the game is played, as its player would be told, in two or three plain sentences: the controls (which keys or clicks do what), the aim, and what ends a game. Use the page's own words where it has them (page.json's "text", its menus and messages in the code), and what the code does where it has none. It names no strategy — only the game's rules. null if you cannot tell.
 ${input.options?.length ? `- "query": the page's code reads options from its address (${input.options.join(", ")}; page.json's "addressOptions" shows the code around each). When the game's state cannot be reached from the page otherwise and one of them opens it (a test or debug option that sets a global), name it here, and "read" is written for the page with it; add one that skips an intro or a splash too, if there is one. Several are joined with "&". Only options you have seen the code of, and none that changes how the game is played, its rules, its difficulty or its score. null when none is needed.\n` : ""}- "notes": what you found, two or three sentences.
 ${input.phaser ? "\nThis page is a Phaser game, and this app installs a helper before the page runs: window.__ibgamer.phaser.game() returns the Phaser game instance (Phaser 2 or 3), even when the page keeps it in a closure. Start from it when the game is not a global.\n" : ""}${input.three ? `\n${THREE_HELPER}\n` : ""}
@@ -563,7 +564,7 @@ export async function collectPageCode(
         }
         let text: string;
         try {
-            text = await fetchText(url);
+            text = probe.sources?.[url] ?? (await fetchText(url));
         } catch (err: unknown) {
             skipped.push(
                 err instanceof ScriptTooLargeError
@@ -697,7 +698,7 @@ export class PageReaderWriter {
                 bootMs: PROBE_BOOT_MS,
                 ...(options.viewport ? { viewport: options.viewport } : {}),
             });
-            const probe: ProbeResult = await browser.probe();
+            const probe: ProbeResult = await browser.probe({ sources: true });
             const scene: unknown = isThreePage(probe)
                 ? await browser
                     .step({})
@@ -744,7 +745,7 @@ export class PageReaderWriter {
             }
             if (reply.start?.length) {
                 // A menu may be a page of its own, the game another it leads to: whose code is not read yet.
-                const now: ProbeResult | undefined = await browser.probe().catch((): undefined => undefined);
+                const now: ProbeResult | undefined = await browser.probe({ sources: true }).catch((): undefined => undefined);
                 if (now && !samePage(now.url, menuUrl)) {
                     landed = now;
                     const shot: string | undefined = await browser.screenshot(options.workDir, "game-page").catch((): undefined => undefined);

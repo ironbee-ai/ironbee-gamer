@@ -41,7 +41,9 @@ import { installThreeAdapter } from "./page/three";
 import { seedRandom } from "./page/seed";
 import { clearSessionStorage } from "./page/storage";
 import { installTimerNudge } from "./page/timers";
+import { installQuickTurns } from "./page/turns";
 import { GamePageState, GameSessionState, PageLoads, pageState, releaseAll, sessionState } from "./state";
+import { gameFrame } from "./game-frame";
 import { inputCount } from "./step";
 import { clockMomentPassed, FRAME_MS, pageThrew, runGameTime, takeAnimations } from "./time";
 import type { Browser, CDPSession, Disposable, Frame, Page, Request, Response } from "playwright-core";
@@ -174,6 +176,16 @@ class InFlight implements PageLoads {
         this.open.delete(r);
         this.moved++;
     };
+    /**
+     * A video a page plays is fetched as it is watched, for as long as it runs: its file is open all along, with data
+     * coming, and nothing waits for its end (a site's trailer behind its "Play" held every boot frame until the time
+     * a page has for its data was over).
+     */
+    private readonly onResponse: (r: Response) => void = (r: Response): void => {
+        if (r.request().resourceType() === "media" && /^video\//i.test(r.headers()["content-type"] ?? "")) {
+            this.onDone(r.request());
+        }
+    };
     /** followData: when the page last received data, until when that holds the boot, and the session it is heard on. */
     private lastData: number = 0;
     private dataUntil: number = 0;
@@ -185,9 +197,12 @@ class InFlight implements PageLoads {
     /** `staleMs`: a request or job open longer than this is not waited for (but see followData). */
     constructor(
         private readonly page: Page,
-        private readonly staleMs: number = STALE_REQUEST_MS
+        private readonly staleMs: number = STALE_REQUEST_MS,
+        /** The frame the game runs in, once found: its work off its thread is waited for as the page's is. */
+        private readonly frame: () => Frame | undefined = (): undefined => undefined
     ) {
         page.on("request", this.onRequest);
+        page.on("response", this.onResponse);
         page.on("requestfinished", this.onDone);
         page.on("requestfailed", this.onDone);
     }
@@ -272,10 +287,34 @@ class InFlight implements PageLoads {
 
     /**
      * One turn of the page's own event loop (a message, not a timer: timers are frozen), for load callbacks; then the
-     * jobs the page lists. A page that lists none (or cannot be read: it is navigating) has none to wait for.
+     * jobs the page lists, and those of the frame its game runs in. A document that lists none (or cannot be read: it is
+     * navigating) has none to wait for.
      */
     private async turn(): Promise<void> {
-        const listed: PageJobs | null | undefined = await this.page
+        const inner: Frame | undefined = this.frame();
+        const places: Frame[] = [this.page.mainFrame(), ...(inner && !inner.isDetached() ? [inner] : [])];
+        const all: (PageJobs | null | undefined)[] = await Promise.all(places.map((place: Frame): Promise<PageJobs | null | undefined> => this.jobsIn(place)));
+        const now: number = Date.now();
+        const jobs: Map<string, number> = new Map();
+        let moves: number | undefined;
+        for (const [i, listed] of all.entries()) {
+            for (const id of listed?.open ?? []) {
+                const key: string = `${i}:${id}`;
+                jobs.set(key, this.jobs.get(key) ?? now);
+            }
+            if (listed) {
+                moves = (moves ?? 0) + listed.moves;
+            }
+        }
+        this.jobs = jobs;
+        if (moves !== undefined && moves !== this.jobMoves) {
+            this.jobMoves = moves;
+            this.moved++;
+        }
+    }
+
+    private jobsIn(place: Frame): Promise<PageJobs | null | undefined> {
+        return place
             .evaluate(
                 (ns: string): Promise<PageJobs | null> =>
                     new Promise<PageJobs | null>((resolve: (jobs: PageJobs | null) => void): void => {
@@ -289,20 +328,11 @@ class InFlight implements PageLoads {
                 PAGE_NAMESPACE
             )
             .catch((): undefined => undefined);
-        const now: number = Date.now();
-        const jobs: Map<string, number> = new Map();
-        for (const id of listed?.open ?? []) {
-            jobs.set(id, this.jobs.get(id) ?? now);
-        }
-        this.jobs = jobs;
-        if (listed && listed.moves !== this.jobMoves) {
-            this.jobMoves = listed.moves;
-            this.moved++;
-        }
     }
 
     dispose(): void {
         this.page.off("request", this.onRequest);
+        this.page.off("response", this.onResponse);
         this.page.off("requestfinished", this.onDone);
         this.page.off("requestfailed", this.onDone);
         if (this.dataSession) {
@@ -844,6 +874,7 @@ export class OpenGame implements Tool {
             // document reads the clock as it starts, so the clock's log is replayed at once.
             await page.addInitScript(replayClockLog);
             await page.addInitScript(installTimerNudge);
+            await page.addInitScript(installQuickTurns);
             state.installed.add("timers");
         }
         if (!state.installed.has("decodes")) {
@@ -865,6 +896,8 @@ export class OpenGame implements Tool {
         state.clickTarget = args.clickTarget ?? "canvas";
         state.clickBox = undefined;
         state.clickBoxDoc = undefined;
+        state.gameFrame = undefined;
+        state.mouse = undefined;
         state.animationClock = animations;
         state.frozen = freeze;
 
@@ -917,7 +950,7 @@ export class OpenGame implements Tool {
                 await takeAnimations(page, 0);
             }
             if (adapters.includes(Adapter.PHASER)) {
-                await page.evaluate(`window.${PAGE_NAMESPACE}.phaser && window.${PAGE_NAMESPACE}.phaser.settle()`).catch((): void => undefined);
+                await (await gameFrame(page, state)).evaluate(`window.${PAGE_NAMESPACE}.phaser && window.${PAGE_NAMESPACE}.phaser.settle()`).catch((): void => undefined);
             }
         } else {
             // A fresh load on a clean origin, as frozen: the page before (and every window its game opened) is gone before
@@ -943,9 +976,9 @@ export class OpenGame implements Tool {
                 network.dispose();
             }
         }
-        state.loads = new InFlight(page);
+        state.loads = new InFlight(page, STALE_REQUEST_MS, (): Frame | undefined => state.gameFrame);
         // A new document counts its inputs from zero, under an id of its own.
-        const inputs: { doc: string; received: number } | undefined = await inputCount(page);
+        const inputs: { doc: string; received: number } | undefined = await inputCount(page, state);
         state.inputsDoc = inputs?.doc;
         state.inputsSent = inputs?.received ?? 0;
         const result: OpenResult = {

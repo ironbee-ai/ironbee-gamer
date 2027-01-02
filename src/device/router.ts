@@ -34,8 +34,8 @@ export class GameRouter implements GameBrowser {
         return this.current.step(request);
     }
 
-    probe(): Promise<ProbeResult> {
-        return this.current.probe();
+    probe(options?: { sources?: boolean }): Promise<ProbeResult> {
+        return this.current.probe(options);
     }
 
     spriteCrops(keys: string[]): Promise<SpriteCropsResult> {

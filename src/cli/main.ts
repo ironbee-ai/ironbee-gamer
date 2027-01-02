@@ -49,7 +49,7 @@ import { measureVersion } from "../run/measure";
 import { customScriptOf, playGame } from "../run/play";
 import { RunKind, RunRecord, RunStatus, RunStore } from "../run/runs";
 import { startUiServer, UiServerHandle } from "../server/ui-server";
-import { gameLooks } from "../train/ready";
+import { gameLooks, withStart } from "../train/ready";
 import { trainFor, TrainForResult } from "../train/train-for";
 import { Decider, Trainer, TrainOptions, TrainResult } from "../train/trainer";
 
@@ -915,7 +915,7 @@ program
                 onLog: (line: string): void => console.log(line),
                 onPhase: (text: string): void => console.log(`— ${text}`),
             });
-            lib.saveGame({ ...game, start: found.start, startFound: true });
+            lib.saveGame(withStart(game, found));
             console.log(
                 `${game.name}: ${found.added ? `${found.added} step(s) added to the start` : "the start already reaches play"} — ${found.screen}; checked on seed ${found.verifiedOn.join(", ")}. Saved. (screens: ${workDir})`
             );

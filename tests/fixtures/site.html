@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- A site that shows a game by others: its own small canvas, and the game in a frame of another origin once "Play" is clicked. -->
+<body style="margin: 0; background: #222">
+<canvas id="disc" width="60" height="60" style="position: absolute; right: 0; bottom: 0"></canvas>
+<button id="play" style="position: absolute; left: 20px; top: 20px">Play now</button>
+<script>
+window.site = true;
+// A session that ends far from the frozen clock's date: a delay past 2^31 ms, which a timer takes for none at all.
+window.polls = 0;
+for (let i = 0; i < 30; i++) { (function poll() { window.polls++; setTimeout(poll, 4e9); })(); }
+document.getElementById("play").onclick = () => {
+    document.getElementById("play").remove();
+    const frame = document.createElement("iframe");
+    frame.src = new URLSearchParams(location.search).get("game");
+    frame.allow = "pointer-lock";
+    frame.style.cssText = "position: absolute; left: 0; top: 0; width: 100%; height: 100%; border: 0";
+    document.body.appendChild(frame);
+};
+</script>
+</body>

@@ -2,6 +2,7 @@ import { GameBrowser, RecordingStopped } from "../../../src/devtools/client";
 import { OpenRequest, OpenResult, ProbeResult, SpriteCropsResult, StepRequest, StepResult } from "../../../src/devtools/protocol";
 import { GameDefinition, InputStep, Perception } from "../../../src/game/types";
 import { describeStep, FoundStart, lookExpression, StartFinder, verdictOf } from "../../../src/reader/start-finder";
+import { withStart } from "../../../src/train/ready";
 import { fakeGameDefinition } from "../../helpers/fake-game";
 
 import { mkdtempSync, rmSync } from "fs";
@@ -163,6 +164,88 @@ describe("StartFinder", (): void => {
         expect(found.verifiedOn).toEqual([2002]);
         expect(found.start.filter((s: InputStep): boolean => s.waitMs === 3000)).toHaveLength(2);
         expect(log.some((l: string): boolean => l.includes("on a fresh load (seed 1001) the steps stop at"))).toBe(true);
+    });
+
+    /** A game whose own start goes into practice ("#practice"), asked to be played online ("#online"). */
+    function modesGame(): { open: () => GameBrowser; loads: () => number } {
+        let loads: number = 0;
+        class ModesGame extends MenuGame {
+            async open(request: OpenRequest): Promise<OpenResult> {
+                loads++;
+                this.screen = "modes";
+                return { url: request.url, title: "modes" };
+            }
+
+            async step(r: StepRequest): Promise<StepResult> {
+                this.screen = r.clickOn ? r.clickOn.slice(1) : this.screen;
+                return { raw: { text: this.screen } };
+            }
+        }
+        return { open: (): GameBrowser => new ModesGame(), loads: (): number => loads };
+    }
+
+    it("leaves a start that goes into another mode than the one asked for, and looks for that one from the first screen, its loading wait kept", async (): Promise<void> => {
+        const modes: ReturnType<typeof modesGame> = modesGame();
+        const wait: InputStep = { waitMs: 2000, advanceMs: 500 };
+        const prompts: string[] = [];
+        const ask: (prompt: string) => Promise<string> = async (prompt: string): Promise<string> => {
+            prompts.push(prompt);
+            const screen: string = /\.\/start-(?:look-\d+|check-\d+)-(\w+)\.png[^]*$/.exec(prompt.split("NOW")[1] ?? prompt.split("no pause between them.")[1])?.[1] ?? "";
+            return JSON.stringify(
+                screen === "online"
+                    ? { screen: "an online match", playing: true, step: null, why: "asked for" }
+                    : screen === "practice"
+                        ? { screen: "a match against bots", playing: false, restart: true, step: null, why: "online was asked for" }
+                        : { screen: "the modes", playing: false, step: { clickOn: "#online" }, why: "asked for" }
+            );
+        };
+        const game: GameDefinition = { ...fakeGameDefinition(), goal: "Play it online", start: [wait, { clickOn: "#practice" }] };
+        const found: FoundStart = await new StartFinder({ openBrowser: modes.open, ask }).find({ game, workDir });
+        expect(found.start).toEqual([wait, expect.objectContaining({ clickOn: "#online" })]);
+        expect(found.added).toBe(1);
+        // The start as it was, anew, and the check.
+        expect(modes.loads()).toBe(3);
+        expect(prompts[0]).toContain("a mode they name (online, against other people, included) is the one to take");
+    });
+
+    it("opens the game again with its clock running before it enters a match on a server, and says so with the start", async (): Promise<void> => {
+        const requests: OpenRequest[] = [];
+        const sent: string[] = [];
+        class ServedGame extends MenuGame {
+            async open(request: OpenRequest): Promise<OpenResult> {
+                requests.push(request);
+                this.screen = "modes";
+                return { url: request.url, title: "modes" };
+            }
+
+            async step(r: StepRequest): Promise<StepResult> {
+                if (r.clickOn) {
+                    sent.push(`${r.clickOn} ${requests[requests.length - 1].freezeClock === false ? "running" : "frozen"}`);
+                    this.screen = "online";
+                }
+                return { raw: { text: this.screen } };
+            }
+        }
+        const ask: (prompt: string) => Promise<string> = async (prompt: string): Promise<string> =>
+            JSON.stringify(
+                /-online\.png/.test(prompt.split("NOW")[1] ?? prompt.split("no pause between them.")[1])
+                    ? { screen: "an online match", playing: true, step: null, online: true, why: "x" }
+                    : { screen: "the modes", playing: false, step: { clickOn: "#online" }, online: true, why: "asked for" }
+            );
+        const found: FoundStart = await new StartFinder({ openBrowser: (): GameBrowser => new ServedGame(), ask }).find({ game: { ...fakeGameDefinition(), goal: "Play it online", start: [] }, workDir });
+        expect(found).toMatchObject({ online: true, added: 1 });
+        expect(requests.map((r: OpenRequest): boolean => r.freezeClock === false)).toEqual([false, true, true]);
+        expect(sent).toEqual(["#online running", "#online running"]);
+        // Kept with the game; a way in found anew that is no such match takes the mark away.
+        expect(withStart(fakeGameDefinition(), found)).toMatchObject({ online: true, startFound: true });
+        expect(withStart({ ...fakeGameDefinition(), online: true }, { ...found, online: undefined }).online).toBeUndefined();
+    });
+
+    it("looks anew once: a game that leads to the other mode again is said, not gone round", async (): Promise<void> => {
+        const modes: ReturnType<typeof modesGame> = modesGame();
+        const ask: () => Promise<string> = async (): Promise<string> => JSON.stringify({ screen: "bots", playing: false, restart: true, step: null, why: "x" });
+        await expect(new StartFinder({ openBrowser: modes.open, ask }).find({ game: { ...fakeGameDefinition(), start: [] }, workDir })).rejects.toThrow(/no way into the mode/);
+        expect(modes.loads()).toBe(2);
     });
 
     it("asks once more when a reply's step is not one a start can take", async (): Promise<void> => {

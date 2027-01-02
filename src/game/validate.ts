@@ -202,6 +202,8 @@ function pointOf(value: unknown, where: string): { x: number; y: number } {
     return { x: num(value.x, `${where}.x`, 0, 1) as number, y: num(value.y, `${where}.y`, 0, 1) as number };
 }
 
+/** The furthest an action moves the mouse at one decision (src/play/look.ts keeps a state field to it too). */
+const MAX_LOOK_PX: number = 2_000;
 /** The most fingers a gesture or a hold takes. */
 const MAX_FINGERS: number = 5;
 
@@ -415,6 +417,7 @@ export function validateGame(value: unknown, where: string = "game.json"): GameD
         ...(value.bootMs !== undefined ? { bootMs: wholeMs(value.bootMs, `${where}.bootMs`, 0, 30_000) } : {}),
         ...(Array.isArray(start) ? { start: start.map((s: unknown, i: number): InputStep => inputStep(s, `${where}.start[${i}]`)) } : {}),
         ...(value.startFound === true ? { startFound: true } : {}),
+        ...(value.online === true ? { online: true } : {}),
         ...(Array.isArray(resume) ? { resume: resume.map((s: unknown, i: number): InputStep => inputStep(s, `${where}.resume[${i}]`)) } : {}),
         score: {
             ...(expression ? { expression } : {}),
@@ -512,6 +515,28 @@ function preferredEngine(value: unknown, where: string): EngineKind {
     return value as EngineKind;
 }
 
+/** How far an action moves the mouse, each way: pixels, or the state field that holds them. */
+function lookOf(value: unknown, where: string): GameAction["look"] {
+    if (value === undefined || value === null) {
+        return undefined;
+    }
+    if (!isObject(value)) {
+        fail(where, "must be { x, y }, each a number of pixels or the name of a state field");
+    }
+    const look: NonNullable<GameAction["look"]> = {};
+    for (const axis of ["x", "y"] as const) {
+        const given: unknown = value[axis];
+        if (given === undefined || given === null) {
+            continue;
+        }
+        if (typeof given === "string" ? !/^[A-Za-z_$][\w$]{0,60}$/.test(given) : typeof given !== "number" || !Number.isFinite(given) || Math.abs(given) > MAX_LOOK_PX) {
+            fail(`${where}.${axis}`, `must be a number of pixels (at most ${MAX_LOOK_PX} either way) or the name of a state field`);
+        }
+        look[axis] = given as number | string;
+    }
+    return look.x === undefined && look.y === undefined ? undefined : look;
+}
+
 function action(value: unknown, where: string): GameAction {
     if (!isObject(value)) {
         fail(where, "must be an object");
@@ -524,6 +549,7 @@ function action(value: unknown, where: string): GameAction {
     const click: GameAction["click"] = clickOf(value.click, `${where}.click`);
     const pointer: GameAction["pointer"] = pointerOf(value.pointer, `${where}.pointer`);
     const swipe: GameAction["swipe"] = swipeOf(value.swipe, `${where}.swipe`);
+    const look: GameAction["look"] = lookOf(value.look, `${where}.look`);
     const clickOn: string | undefined = str(value.clickOn, `${where}.clickOn`, true);
     return {
         id,
@@ -532,6 +558,7 @@ function action(value: unknown, where: string): GameAction {
         ...(click ? { click } : {}),
         ...(pointer ? { pointer } : {}),
         ...(swipe ? { swipe } : {}),
+        ...(look ? { look } : {}),
         ...(clickOn ? { clickOn } : {}),
     };
 }

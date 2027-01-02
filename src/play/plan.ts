@@ -48,7 +48,7 @@ function holdKey(action: GameAction | undefined): string {
 
 /** Whether an action does something the moment it is decided, beside what it holds. */
 function clicks(action: GameAction): boolean {
-    return Boolean(action.click) || Boolean(action.swipe) || Boolean(action.clickOn);
+    return Boolean(action.click) || Boolean(action.swipe) || Boolean(action.look) || Boolean(action.clickOn);
 }
 
 /** Whether playing `action` while `held` is down changes anything: a click, or other keys or pointer. */

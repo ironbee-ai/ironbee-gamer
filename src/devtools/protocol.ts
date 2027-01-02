@@ -149,6 +149,12 @@ export interface ClickPoint {
     y: number;
 }
 
+/** How far the mouse moves, in pixels: right and down are positive. */
+export interface LookMove {
+    x: number;
+    y: number;
+}
+
 /** A finger (or the mouse) drawn from one point to another over `ms` (default 150): a swipe, a drag. */
 export interface SwipePath {
     from: ClickPoint;
@@ -199,6 +205,11 @@ export interface StepRequest {
      * as many fingers at once (a pinch). A page's mouse draws the first. Its time runs within the step's.
      */
     swipe?: SwipePath | SwipePath[];
+    /**
+     * The mouse moved by this much, before any click: how a game that has locked the mouse is turned (a first-person view).
+     * Where it is not locked, the mouse moves as far, within the game.
+     */
+    look?: LookMove;
     /** Game time to run after the input (whole ms). */
     advanceMs?: number;
     /** Real time to wait after the input, before `advanceMs`, the clock still frozen (whole ms): what runs in real time (a CSS animation) ends at the same game time. */
@@ -269,6 +280,8 @@ export interface ProbeResult {
     /** The page's scripts (their URLs), its inline scripts (text), and the globals its scripts added (`name: kind`). */
     scripts?: string[];
     inlineScripts?: string[];
+    /** Asked for: the text of the scripts of the page's own origin, by URL, as the page itself gets them. */
+    sources?: Record<string, string>;
     globals?: string[];
 }
 

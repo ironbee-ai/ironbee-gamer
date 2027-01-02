@@ -50,6 +50,11 @@ describe("validateGame", (): void => {
         expect(game.start).toEqual(start);
         expect(game.startFound).toBe(true);
         expect(validateGame({ ...fakeGameDefinition(), startFound: "yes" }).startFound).toBeUndefined();
+        // A match on a server waits for nobody: never frozen, never seeded (the same guest every time).
+        const online = validateGame({ ...fakeGameDefinition(), online: true });
+        expect(openRequest(online, { seed: 7 })).toMatchObject({ freezeClock: false });
+        expect(openRequest(online, { seed: 7 }).seed).toBeUndefined();
+        expect(openRequest(game, { seed: 7 }).freezeClock).toBeUndefined();
         expect(inputSteps(game.start)).toEqual([
             { clickOn: "#play", advanceMs: 500, observe: false },
             { clickOn: "input[name=nick]", advanceMs: 0, observe: false },

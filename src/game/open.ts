@@ -105,7 +105,7 @@ export function openRequest(game: GameDefinition, options: { seed?: number; cust
             bootMs: game.bootMs ?? DEFAULT_BOOT_MS,
             // An expression over the raw input (`raw`, and a `memory` for the game), read on this side: there is no page.
             ...(game.score.expression ? { score: game.score.expression } : {}),
-            ...(options.realtime ? { freezeClock: false } : {}),
+            ...(options.realtime || game.online ? { freezeClock: false } : {}),
         };
     }
     const adapter: Perception = game.perception.adapter;
@@ -125,7 +125,7 @@ export function openRequest(game: GameDefinition, options: { seed?: number; cust
                             : adapter === Perception.PIXELS
                                 ? adapterReadExpression(Adapter.PIXELS, game.perception.grid ? { grid: game.perception.grid } : {})
                                 : game.perception.read;
-    const seeded: boolean = game.seedable !== false && options.seed !== undefined;
+    const seeded: boolean = game.seedable !== false && !game.online && options.seed !== undefined;
     return {
         url: game.url,
         adapters,
@@ -138,7 +138,7 @@ export function openRequest(game: GameDefinition, options: { seed?: number; cust
         ...(game.clickTarget ? { clickTarget: game.clickTarget } : {}),
         ...(game.animationClock ? { animationClock: true } : {}),
         ...(game.pageStyle ? { style: game.pageStyle } : {}),
-        ...(options.realtime ? { freezeClock: false } : {}),
+        ...(options.realtime || game.online ? { freezeClock: false } : {}),
     };
 }
 
